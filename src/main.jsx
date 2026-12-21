@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users } from 'lucide-react';
 import './styles.css';
@@ -217,49 +217,77 @@ function PasswordRecovery() {
   const [submitting, setSubmitting] = useState(false);
   const [complete, setComplete] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [sessionReady, setSessionReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const prepareRecoverySession = async () => {
+      try {
+        let { data: { session } } = await supabase.auth.getSession();
+        if (!session) {
+          const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+          const access_token = hashParams.get('access_token');
+          const refresh_token = hashParams.get('refresh_token');
+          if (access_token && refresh_token) {
+            const result = await supabase.auth.setSession({ access_token, refresh_token });
+            if (result.error) throw result.error;
+            session = result.data.session;
+          } else {
+            const code = new URLSearchParams(window.location.search).get('code');
+            if (code) {
+              const result = await supabase.auth.exchangeCodeForSession(code);
+              if (result.error) throw result.error;
+              session = result.data.session;
+            }
+          }
+        }
+        if (active && !session) setErrorMessage('This reset link did not provide an active recovery session. Please request a new password-reset email and open the newest link.');
+      } catch (error) {
+        if (active) setErrorMessage(error.message || 'We could not verify this password-reset link. Please request a new one.');
+      } finally {
+        if (active) setSessionReady(true);
+      }
+    };
+    prepareRecoverySession();
+    return () => { active = false; };
+  }, []);
 
   const submit = async (event) => {
     event.preventDefault();
     setErrorMessage('');
-    if (password.length < 8) {
-      setErrorMessage('Please choose a password with at least 8 characters.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setErrorMessage('Those passwords do not match. Please try again.');
-      return;
-    }
+    if (password.length < 8) return setErrorMessage('Please choose a password with at least 8 characters.');
+    if (password !== confirmPassword) return setErrorMessage('Those passwords do not match. Please try again.');
     setSubmitting(true);
+    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError || !session) {
+      setSubmitting(false);
+      setErrorMessage('Your reset session is no longer active. Please request a new password-reset email and open the newest link.');
+      return;
+    }
     const { error } = await supabase.auth.updateUser({ password });
     setSubmitting(false);
-    if (error) {
-      setErrorMessage(error.message || 'We could not update your password. The reset link may have expired or already been used.');
-      return;
-    }
+    if (error) return setErrorMessage(error.message || 'We could not update your password. The reset link may have expired or already been used.');
     setComplete(true);
   };
 
-  return <div className="recovery-page">
-    <div className="recovery-card">
-      <div className="recovery-brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div>
-      {complete ? <>
-        <div className="success-icon"><Check size={25}/></div>
-        <h1>Password updated!</h1>
-        <p>Your password has been changed successfully. You can now return to your owner dashboard and sign in with your new password.</p>
-        <button className="primary recovery-submit" onClick={() => { window.location.href = window.location.pathname; }}>Return to dashboard</button>
-      </> : <>
-        <div className="eyebrow">ACCOUNT SECURITY</div>
-        <h1>Choose a new password</h1>
-        <p>Enter and confirm the new password for your Dusty's Handy Services owner account.</p>
-        <form onSubmit={submit}>
-          <label>New password<input type="password" autoComplete="new-password" minLength="8" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 8 characters"/></label>
-          <label>Confirm new password<input type="password" autoComplete="new-password" minLength="8" required value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} placeholder="Enter it again"/></label>
-          {errorMessage && <div className="recovery-error" role="alert">{errorMessage}</div>}
-          <button className="primary recovery-submit" type="submit" disabled={submitting}>{submitting ? 'Updating password…' : 'Save new password'}</button>
-        </form>
-      </>}
-    </div>
-  </div>;
+  return <div className="recovery-page"><div className="recovery-card">
+    <div className="recovery-brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div>
+    {complete ? <>
+      <div className="success-icon"><Check size={25}/></div><h1>Password updated!</h1>
+      <p>Your password has been changed successfully. You can now return to your owner dashboard and sign in with your new password.</p>
+      <button className="primary recovery-submit" onClick={() => { window.location.href = window.location.pathname; }}>Return to dashboard</button>
+    </> : <>
+      <div className="eyebrow">ACCOUNT SECURITY</div><h1>Choose a new password</h1>
+      <p>Enter and confirm the new password for your Dusty's Handy Services owner account.</p>
+      <form onSubmit={submit}>
+        <label>New password<input type="password" autoComplete="new-password" minLength="8" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 8 characters"/></label>
+        <label>Confirm new password<input type="password" autoComplete="new-password" minLength="8" required value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} placeholder="Enter it again"/></label>
+        {errorMessage && <div className="recovery-error" role="alert">{errorMessage}</div>}
+        {!sessionReady && <p>Verifying your reset link…</p>}
+        <button className="primary recovery-submit" type="submit" disabled={submitting || !sessionReady}>{submitting ? 'Updating password…' : 'Save new password'}</button>
+      </form>
+    </>}
+  </div></div>;
 }
 
 const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
