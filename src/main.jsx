@@ -1,0 +1,133 @@
+import React, { useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users } from 'lucide-react';
+import './styles.css';
+
+const initialJobs = [
+  { id: 1, customer: 'Sample customer', service: 'Dishwasher repair', date: 'Today', time: '10:00 AM', address: 'Festus, MO', status: 'Approved', type: 'Instant booking', price: 95 },
+  { id: 2, customer: 'Sample customer', service: 'Furniture assembly', date: 'Today', time: '1:00 PM', address: 'Arnold, MO', status: 'Needs approval', type: 'Approval required', price: 140 },
+  { id: 3, customer: 'Sample customer', service: 'General home repair', date: 'Tomorrow', time: '9:30 AM', address: 'Herculaneum, MO', status: 'Needs approval', type: 'Approval required', price: 0 }
+];
+
+const services = [
+  { name: 'Furniture assembly', detail: 'Beds, desks, shelving and more', mode: 'Request approval', price: 'From $65' },
+  { name: 'Grill assembly', detail: 'Gas and charcoal grill assembly', mode: 'Instant booking', price: 'From $75' },
+  { name: 'General home repairs', detail: 'Small repairs and maintenance', mode: 'Request approval', price: 'Estimate required' },
+  { name: 'Dishwasher repair', detail: 'Troubleshooting and common repairs', mode: 'Instant booking', price: 'From $85' }
+];
+
+function App() {
+  const [page, setPage] = useState('Dashboard');
+  const [jobs, setJobs] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('dustys-jobs')) || initialJobs; }
+    catch { return initialJobs; }
+  });
+  const [showForm, setShowForm] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  const saveJobs = (next) => {
+    setJobs(next);
+    localStorage.setItem('dustys-jobs', JSON.stringify(next));
+  };
+  const pending = jobs.filter(j => j.status === 'Needs approval').length;
+  const today = jobs.filter(j => j.date === 'Today').length;
+
+  const nav = [
+    { name: 'Dashboard', icon: LayoutDashboard },
+    { name: 'Bookings', icon: CalendarDays },
+    { name: 'Services', icon: Wrench },
+    { name: 'Settings', icon: Settings }
+  ];
+
+  function changeStatus(id, status) {
+    saveJobs(jobs.map(j => j.id === id ? { ...j, status } : j));
+    setNotice(status === 'Approved' ? 'Booking approved.' : 'Booking declined.');
+    setTimeout(() => setNotice(''), 2600);
+  }
+
+  function addBooking(data) {
+    const next = [{ ...data, id: Date.now(), status: data.type === 'Instant booking' ? 'Approved' : 'Needs approval' }, ...jobs];
+    saveJobs(next);
+    setShowForm(false);
+    setPage('Bookings');
+    setNotice('Booking added to your schedule.');
+    setTimeout(() => setNotice(''), 2600);
+  }
+
+  return <div className="app-shell">
+    <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
+      <div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div>
+      <div className="side-label">WORKSPACE</div>
+      <nav>{nav.map(item => <button key={item.name} className={page === item.name ? 'nav-item active' : 'nav-item'} onClick={() => { setPage(item.name); setMenuOpen(false); }}><item.icon size={18}/>{item.name}{item.name === 'Bookings' && pending > 0 && <b className="nav-count">{pending}</b>}</button>)}</nav>
+      <div className="sidebar-bottom"><div className="profile"><div className="avatar">D</div><div><strong>Business owner</strong><span>Dusty's Handy Services</span></div></div><div className="side-foot">Your business, organized.</div></div>
+    </aside>
+    {menuOpen && <button className="scrim" onClick={() => setMenuOpen(false)} aria-label="Close menu"/>}
+    <main className="main">
+      <header className="topbar"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Menu"><Menu/></button><div className="crumb">Workspace <ChevronRight size={14}/> <strong>{page}</strong></div><div className="top-actions"><span className="today-label">OWNER VIEW</span><button className="primary small" onClick={() => setShowForm(true)}><Plus size={16}/> New booking</button></div></header>
+      <div className="content">
+        {notice && <div className="notice">{notice}</div>}
+        {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} onPage={setPage} onNew={() => setShowForm(true)} onStatus={changeStatus}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} onStatus={changeStatus} onNew={() => setShowForm(true)}/>}
+        {page === 'Services' && <Services/>}
+        {page === 'Settings' && <SettingsPage/>}
+      </div>
+    </main>
+    {showForm && <BookingModal onClose={() => setShowForm(false)} onSave={addBooking}/>}
+  </div>;
+}
+
+function PageHeading({eyebrow, title, desc, action}) {
+  return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{desc}</p></div>{action}</div>;
+}
+
+function Dashboard({ jobs, pending, today, onPage, onNew, onStatus }) {
+  const upcoming = jobs.slice(0, 4);
+  return <>
+    <PageHeading eyebrow="YOUR BUSINESS AT A GLANCE" title="Good to see you." desc="Here's what's happening with Dusty's Handy Services." action={<button className="primary" onClick={onNew}><Plus size={17}/> Add booking</button>}/>
+    <div className="welcome-strip"><div className="welcome-icon"><Hammer size={22}/></div><div><strong>Let's get to work.</strong><span>Keep your jobs, schedule, and customers in one place.</span></div><span className="welcome-tag">BETA PREVIEW</span></div>
+    <div className="stats-grid">
+      <Stat icon={CalendarCheck} label="Today's jobs" value={today} note="On your schedule"/>
+      <Stat icon={ClipboardList} label="Needs your approval" value={pending} note="Customer requests" alert={pending > 0}/>
+      <Stat icon={Users} label="Total bookings" value={jobs.length} note="In this preview"/>
+      <Stat icon={CircleDollarSign} label="Revenue tracking" value="Coming soon" note="We'll add job totals"/>
+    </div>
+    <div className="section-head"><div><h2>Upcoming bookings</h2><p>Your next scheduled work</p></div><button className="text-button" onClick={() => onPage('Bookings')}>View all <ArrowUpRight size={15}/></button></div>
+    <div className="job-list">{upcoming.length ? upcoming.map(job => <JobRow key={job.id} job={job} onStatus={onStatus}/>) : <Empty/>}</div>
+    <div className="bottom-grid"><div className="panel quick-panel"><div className="panel-title"><div><h3>Quick actions</h3><p>Common things you'll do</p></div></div><button className="quick-action" onClick={onNew}><span className="quick-icon"><Plus/></span><span><b>Create a booking</b><small>Add a customer appointment</small></span><ChevronRight/></button><button className="quick-action" onClick={() => onPage('Services')}><span className="quick-icon"><Wrench/></span><span><b>Manage services</b><small>Set what customers can book</small></span><ChevronRight/></button></div>
+      <div className="panel hours-panel"><div className="panel-title"><div><h3>Working hours</h3><p>Your current weekly availability</p></div><Clock3 size={18}/></div><div className="hours-row"><span>Mon, Tue, Thu, Fri</span><b>9–2 · 5–10</b></div><div className="hours-row"><span>Wednesday</span><b>10–2 · 5–10</b></div><div className="hours-row"><span>Saturday & Sunday</span><b>Flexible</b></div><small className="muted">Calendar sync will be configured in a later step.</small></div></div>
+    <div className="demo-note">Preview data: the sample bookings are placeholders. They are not real customer appointments.</div>
+  </>;
+}
+
+function Stat({icon: Icon, label, value, note, alert}) { return <div className="stat-card"><div className="stat-top"><span>{label}</span><span className={alert ? 'stat-icon alert' : 'stat-icon'}><Icon size={18}/></span></div><div className="stat-value">{value}</div><div className="stat-note">{note}</div></div>; }
+
+function JobRow({job, onStatus}) {
+  const pending = job.status === 'Needs approval';
+  return <div className="job-row"><div className="date-tile"><CalendarDays size={17}/><span>{job.date}</span></div><div className="job-main"><strong>{job.service}</strong><span>{job.customer} · {job.time}</span><small><MapPin size={12}/>{job.address}</small></div><div className="job-price">{job.price ? `$ ${job.price}` : 'Estimate'}</div><div className={pending ? 'status pending' : 'status approved'}>{job.status}</div>{pending && <div className="job-actions"><button className="approve" onClick={() => onStatus(job.id, 'Approved')} title="Approve"><Check size={16}/></button><button className="decline" onClick={() => onStatus(job.id, 'Declined')} title="Decline"><X size={16}/></button></div>}</div>;
+}
+
+function Bookings({jobs, onStatus, onNew}) {
+  const [filter, setFilter] = useState('All');
+  const filtered = jobs.filter(j => filter === 'All' || j.status === filter);
+  return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{['All','Needs approval','Approved','Declined'].map(f => <button key={f} className={filter === f ? 'filter active' : 'filter'} onClick={() => setFilter(f)}>{f}</button>)}</div><div className="job-list">{filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus}/>) : <Empty/>}</div><div className="demo-note">Sample bookings are placeholders for preview only.</div></>;
+}
+
+function Empty() { return <div className="empty"><CalendarDays size={24}/><strong>No bookings here yet</strong><span>New appointments will show up here.</span></div>; }
+
+function Services() {
+  return <><PageHeading eyebrow="WHAT YOU OFFER" title="Your services" desc="A starting list of services for your customers."/><div className="service-grid">{services.map((s,i) => <div className="service-card" key={s.name}><div className="service-symbol"><Wrench size={19}/></div><div className="service-info"><h3>{s.name}</h3><p>{s.detail}</p><strong>{s.price}</strong></div><span className={s.mode === 'Instant booking' ? 'service-mode instant' : 'service-mode'}>{s.mode}</span></div>)}</div><div className="info-box"><strong>Next step: confirm your services and prices.</strong><p>These are starter examples, not final prices. We'll make this section editable so you can decide which services customers can book instantly and which need your approval.</p></div></>;
+}
+
+function SettingsPage() {
+  return <><PageHeading eyebrow="BUSINESS PROFILE" title="Settings" desc="Your business details and scheduling preferences."/><div className="settings-card"><div className="settings-title"><div className="service-symbol"><Hammer/></div><div><h3>Dusty's Handy Services</h3><p>Business profile</p></div></div><div className="setting-line"><span><Mail size={16}/> Business email</span><b>DustysHandyServices@gmail.com</b></div><div className="setting-line"><span><MapPin size={16}/> Service area</span><b>Festus and surrounding areas, MO</b></div><div className="setting-line"><span><Clock3 size={16}/> Scheduling</span><b>Weekday split shifts · Weekends flexible</b></div></div><div className="info-box"><strong>Calendar connection not active yet.</strong><p>We'll work on connecting your iPhone Calendar after the booking flow is in place. This preview does not read or change your personal calendar.</p></div></>;
+}
+
+function BookingModal({onClose, onSave}) {
+  const [form, setForm] = useState({customer:'', service:'Furniture assembly', date:'', time:'', address:'', phone:'', type:'Approval required', price:''});
+  const update = (key,value) => setForm(old => ({...old,[key]:value}));
+  const submit = (e) => { e.preventDefault(); onSave({...form, price:Number(form.price)||0, date: form.date ? new Date(form.date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}) : 'Date TBD'}); };
+  return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}><form className="modal" onSubmit={submit}><div className="modal-head"><div><div className="eyebrow">NEW APPOINTMENT</div><h2>Create a booking</h2></div><button type="button" className="icon-button" onClick={onClose}><X/></button></div><label>Customer name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Customer name"/></label><div className="form-grid"><label>Service<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name}>{s.name}</option>)}</select></label><label>Booking type<select value={form.type} onChange={e=>update('type',e.target.value)}><option>Instant booking</option><option>Approval required</option></select></label></div><div className="form-grid"><label>Date<input required type="date" value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred time<input type="time" value={form.time} onChange={e=>update('time',e.target.value)}/></label></div><label>Job address<input value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street, city"/></label><div className="form-grid"><label>Phone number<input value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Optional"/></label><label>Estimated price ($)<input type="number" min="0" value={form.price} onChange={e=>update('price',e.target.value)} placeholder="Optional"/></label></div><div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" type="submit">Save booking <ChevronRight size={16}/></button></div></form></div>;
+}
+
+createRoot(document.getElementById('root')).render(<App/>);
