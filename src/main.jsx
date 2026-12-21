@@ -10,9 +10,9 @@ const initialJobs = [
 ];
 
 const services = [
-  { name: 'Furniture assembly', detail: 'Beds, desks, shelving and more', mode: 'Request approval', price: 'Starting at $100 · includes 1.5 hours · then $25 per additional half-hour' },
+  { name: 'Furniture assembly', detail: 'Beds, desks, shelving and more', mode: 'Request approval', price: 'Starting at $75 · includes 1.5 hours · then $25 per additional half-hour' },
   { name: 'Grill assembly', detail: 'Gas and charcoal grill assembly', mode: 'Instant booking', price: 'Starting at $75 · includes first hour · then $50/hour' },
-  { name: 'TV mounting', detail: 'TV mounting and setup', mode: 'Instant booking', price: 'Starting at $125 · includes 1.5 hours · then $25 per additional half-hour' },
+  { name: 'TV mounting', detail: 'TV mounting and setup', mode: 'Instant booking', price: 'Starting at $75 · includes 1.5 hours · then $25 per additional half-hour' },
   { name: 'General handyman service', detail: 'Small repairs, maintenance and general home projects', mode: 'Request approval', price: 'Starting at $100 · includes first hour · then $50/hour' }
 ];
 
