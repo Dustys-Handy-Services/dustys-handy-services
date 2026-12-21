@@ -528,7 +528,9 @@ function CustomerProposal() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'We could not record your response.');
-      setMessage(result.message);
+      setMessage(result.message || (answer === 'accepted'
+        ? 'Your revised booking has been accepted! Your appointment is confirmed.'
+        : 'You have declined the revised booking. Dusty has been notified.'));
       setResponded(true);
       setProposal(null);
     } catch (error) {
