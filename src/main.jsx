@@ -154,4 +154,38 @@ function BookingModal({onClose, onSave}) {
   return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}><form className="modal" onSubmit={submit}><div className="modal-head"><div><div className="eyebrow">NEW APPOINTMENT</div><h2>Create a booking</h2></div><button type="button" className="icon-button" onClick={onClose}><X/></button></div><label>Customer name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Customer name"/></label><div className="form-grid"><label>Service<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name}>{s.name}</option>)}</select></label><label>Booking type<select value={form.type} onChange={e=>update('type',e.target.value)}><option>Instant booking</option><option>Approval required</option></select></label></div><div className="form-grid"><label>Date<input required type="date" value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred time<input type="time" value={form.time} onChange={e=>update('time',e.target.value)}/></label></div><label>Job address<input value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street, city"/></label><div className="form-grid"><label>Phone number<input value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Optional"/></label><label>Requested time<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}</select></label></div><div className="price-preview"><span>Estimated price</span><strong>${estimatedPrice}</strong><small>First hour $75, plus $25 for each additional half-hour.</small></div><div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" type="submit">Save booking <ChevronRight size={16}/></button></div></form></div>;
 }
 
-createRoot(document.getElementById('root')).render(<App/>);
+
+function CustomerBooking() {
+  const [form, setForm] = useState({ customer: '', phone: '', email: '', service: 'Grill assembly', date: '', time: '', address: '', duration: '1' });
+  const [submitted, setSubmitted] = useState(false);
+  const update = (key, value) => setForm(old => ({ ...old, [key]: value }));
+  const instant = ['Grill assembly', 'TV mounting'].includes(form.service);
+  const price = 75 + Math.round((Number(form.duration) - 1) * 2) * 25;
+  const submit = (e) => {
+    e.preventDefault();
+    setSubmitted(true);
+  };
+  return <div className="customer-page">
+    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><span>BOOK A SERVICE</span></header>
+    <main className="customer-content">
+      <div className="customer-hero"><div className="eyebrow">LOCAL HELP YOU CAN COUNT ON</div><h1>Let's get that project done.</h1><p>Tell us what you need, and we'll help get it on the schedule.</p></div>
+      {submitted ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>Thanks, {form.customer}!</h2><p>Your booking form is ready. This preview isn't connected to the business's live booking system yet, so your request has not been sent to Dusty's.</p><button className="primary" onClick={() => setSubmitted(false)}>Back to booking form</button></div> :
+      <form className="customer-form" onSubmit={submit}>
+        <div className="customer-form-heading"><div><h2>Request an appointment</h2><p>Fill in the details below to get started.</p></div><span className={instant ? 'service-mode instant' : 'service-mode'}>{instant ? 'Instant booking service' : 'Owner approval required'}</span></div>
+        <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name} value={s.name}>{s.name}</option>)}</select></label>
+        <div className="customer-grid"><label>Your name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Full name"/></label><label>Phone number<input required type="tel" value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Best number to reach you"/></label></div>
+        <label>Email address <span className="optional">(optional)</span><input type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com"/></label>
+        <label>Job address<input required value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street address, city, ZIP"/></label>
+        <div className="customer-grid"><label>Preferred date<input required type="date" min={new Date().toISOString().slice(0,10)} value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred start time<input required type="time" value={form.time} onChange={e=>update('time',e.target.value)}/></label></div>
+        <label>How much time should we allow?<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}</select></label>
+        <div className="customer-price"><div><span>Estimated service price</span><strong>${price}</strong></div><small>First hour $75, then $25 for each additional half-hour. Final price may change if the job scope differs.</small></div>
+        <div className="customer-booking-note"><strong>{instant ? 'Instant-booking service' : 'This job needs approval'}</strong><p>{instant ? 'Your selected service is eligible for instant booking. Availability will be confirmed when live scheduling is connected.' : 'Dusty will review the job details and contact you to confirm the scope and appointment.'}</p></div>
+        <button className="primary customer-submit" type="submit">Continue <ChevronRight size={17}/></button>
+        <p className="customer-disclaimer">Booking preview only. No appointment is confirmed or sent yet.</p>
+      </form>}
+      <footer className="customer-footer">Dusty's Handy Services · Festus, Missouri and surrounding areas</footer>
+    </main>
+  </div>;
+}
+
+createRoot(document.getElementById('root')).render(window.location.search.includes('book') ? <CustomerBooking/> : <App/>);
