@@ -224,7 +224,8 @@ function App({ onSignOut }) {
       expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
     });
     if (error) {
-      setNotice('We could not create the revised booking. Please try again.');
+      console.error('Booking proposal insert failed:', error);
+      setNotice(`Proposal save failed: ${error.message || 'Unknown database error'}${error.code ? ` (code ${error.code})` : ''}`);
       return;
     }
     const { error: bookingError } = await supabase.from('bookings')
