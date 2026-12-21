@@ -108,7 +108,9 @@ function mapDatabaseBooking(row) {
     email: row.email,
     service: row.service,
     date: formatBookingDate(row.booking_date),
+    rawDate: row.booking_date,
     time: formatBookingTime(row.booking_time),
+    rawTime: String(row.booking_time || '').slice(0, 5),
     address: row.address,
     duration: row.duration === 'quote' ? '' : Number(row.duration),
     status: !row.status || ['pending', 'needs approval'].includes(String(row.status).trim().toLowerCase()) ? 'Needs approval' : String(row.status).trim().toLowerCase() === 'approved' ? 'Approved' : String(row.status).trim().toLowerCase() === 'declined' ? 'Declined' : row.status,
@@ -128,20 +130,30 @@ function App({ onSignOut }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [loadingBookings, setLoadingBookings] = useState(true);
+  const [proposalJob, setProposalJob] = useState(null);
 
   useEffect(() => {
     let active = true;
     const loadBookings = async () => {
-      const { data, error } = await supabase
-        .from('bookings')
-        .select('*')
-        .order('created_at', { ascending: false });
+      const [{ data, error }, { data: proposals }] = await Promise.all([
+        supabase.from('bookings').select('*').order('created_at', { ascending: false }),
+        supabase.from('booking_proposals').select('*').order('created_at', { ascending: false })
+      ]);
       if (!active) return;
       if (error) {
         setNotice('We could not load bookings. Please refresh and try again.');
       } else {
+        const latestProposals = new Map();
+        (proposals || []).forEach(proposal => {
+          if (!latestProposals.has(proposal.booking_id)) latestProposals.set(proposal.booking_id, proposal);
+        });
         const mapped = await Promise.all((data || []).map(async row => {
           const job = mapDatabaseBooking(row);
+          const proposal = latestProposals.get(row.id);
+          if (proposal) {
+            job.proposalStatus = proposal.status;
+            job.proposalResponse = proposal.response;
+          }
           if (job.photoPaths.length) {
             const { data: signed } = await supabase.storage.from('booking-photos').createSignedUrls(job.photoPaths, 3600);
             job.photoUrls = (signed || []).filter(item => item.signedUrl).map(item => item.signedUrl);
@@ -190,6 +202,49 @@ function App({ onSignOut }) {
     setTimeout(() => setNotice(''), 3200);
   }
 
+  async function createProposal(job, details) {
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) {
+      setNotice('Please sign in again before sending a revised booking.');
+      return;
+    }
+    const token = `${crypto.randomUUID()}${crypto.randomUUID()}`;
+    const tokenBytes = new TextEncoder().encode(token);
+    const hashBuffer = await crypto.subtle.digest('SHA-256', tokenBytes);
+    const tokenHash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+    const { error } = await supabase.from('booking_proposals').insert({
+      booking_id: job.id,
+      owner_id: user.id,
+      proposed_date: details.date,
+      proposed_time: details.time,
+      proposed_duration: details.duration,
+      proposed_price: Number(details.price),
+      proposed_notes: details.notes.trim() || null,
+      token_hash: tokenHash,
+      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+    });
+    if (error) {
+      setNotice('We could not create the revised booking. Please try again.');
+      return;
+    }
+    const { error: bookingError } = await supabase.from('bookings')
+      .update({ status: 'Awaiting customer approval' }).eq('id', job.id);
+    if (bookingError) {
+      setNotice('The proposal was saved, but the booking status could not be updated. Please refresh.');
+      return;
+    }
+    const approvalLink = `${window.location.origin}${window.location.pathname}?proposal=1&token=${encodeURIComponent(token)}`;
+    const message = `Hi ${job.customer}, Dusty's Handy Services has proposed an update to your ${job.service} booking. Please review and accept or decline here: ${approvalLink}`;
+    setJobs(current => current.map(item => item.id === job.id ? {
+      ...item, status: 'Awaiting customer approval', proposalStatus: 'awaiting_customer', proposalResponse: null,
+      rawDate: details.date, rawTime: details.time, date: formatBookingDate(details.date), time: formatBookingTime(details.time),
+      duration: details.duration === 'quote' ? '' : Number(details.duration), price: Number(details.price), notes: details.notes
+    } : item));
+    setProposalJob(null);
+    setNotice('Revised booking created. Messages will open with the approval link ready to send.');
+    window.location.href = `sms:${String(job.phone || '').replace(/[^+\d]/g, '')}?&body=${encodeURIComponent(message)}`;
+  }
+
   async function addBooking(data) {
     const { data: row, error } = await supabase.from('bookings').insert({
       customer: data.customer.trim(),
@@ -233,13 +288,14 @@ function App({ onSignOut }) {
       <header className="topbar"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Menu"><Menu/></button><div className="crumb">Workspace <ChevronRight size={14}/> <strong>{page}</strong></div><div className="top-actions"><a className="customer-preview-link" href="?book">Customer page</a><span className="today-label">OWNER VIEW</span><button className="primary small" onClick={() => setShowForm(true)}><Plus size={16}/> New booking</button></div></header>
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
-        {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment}/>}
+        {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} onStatus={changeStatus} onNew={() => setShowForm(true)} onAdjust={applyAdjustment}/>}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
       </div>
     </main>
     {showForm && <BookingModal onClose={() => setShowForm(false)} onSave={addBooking}/>}
+    {proposalJob && <ProposalModal job={proposalJob} onClose={() => setProposalJob(null)} onSend={details => createProposal(proposalJob, details)}/>}
   </div>;
 }
 
@@ -247,7 +303,7 @@ function PageHeading({eyebrow, title, desc, action}) {
   return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{desc}</p></div>{action}</div>;
 }
 
-function Dashboard({ jobs, pending, today, loading, onPage, onNew, onStatus, onAdjust }) {
+function Dashboard({ jobs, pending, today, loading, onPage, onNew, onStatus, onAdjust, onPropose }) {
   const upcoming = jobs.slice(0, 4);
   return <>
     <PageHeading eyebrow="YOUR BUSINESS AT A GLANCE" title="Good to see you." desc="Here's what's happening with Dusty's Handy Services." action={<button className="primary" onClick={onNew}><Plus size={17}/> Add booking</button>}/>
@@ -259,7 +315,7 @@ function Dashboard({ jobs, pending, today, loading, onPage, onNew, onStatus, onA
       <Stat icon={CircleDollarSign} label="Revenue tracking" value="Coming soon" note="We'll add job totals"/>
     </div>
     <div className="section-head"><div><h2>Upcoming bookings</h2><p>Your next scheduled work</p></div><button className="text-button" onClick={() => onPage('Bookings')}>View all <ArrowUpRight size={15}/></button></div>
-    <div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : upcoming.length ? upcoming.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust}/>) : <Empty/>}</div>
+    <div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : upcoming.length ? upcoming.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose}/>) : <Empty/>}</div>
     <div className="bottom-grid"><div className="panel quick-panel"><div className="panel-title"><div><h3>Quick actions</h3><p>Common things you'll do</p></div></div><button className="quick-action" onClick={onNew}><span className="quick-icon"><Plus/></span><span><b>Create a booking</b><small>Add a customer appointment</small></span><ChevronRight/></button><button className="quick-action" onClick={() => onPage('Services')}><span className="quick-icon"><Wrench/></span><span><b>Manage services</b><small>Set what customers can book</small></span><ChevronRight/></button></div>
       <div className="panel hours-panel"><div className="panel-title"><div><h3>Working hours</h3><p>Your current weekly availability</p></div><Clock3 size={18}/></div><div className="hours-row"><span>Mon, Tue, Thu, Fri</span><b>9–2 · 5–10</b></div><div className="hours-row"><span>Wednesday</span><b>10–2 · 5–10</b></div><div className="hours-row"><span>Saturday & Sunday</span><b>Flexible</b></div><small className="muted">Calendar sync will be configured in a later step.</small></div></div>
   </>;
@@ -267,12 +323,13 @@ function Dashboard({ jobs, pending, today, loading, onPage, onNew, onStatus, onA
 
 function Stat({icon: Icon, label, value, note, alert}) { return <div className="stat-card"><div className="stat-top"><span>{label}</span><span className={alert ? 'stat-icon alert' : 'stat-icon'}><Icon size={18}/></span></div><div className="stat-value">{value}</div><div className="stat-note">{note}</div></div>; }
 
-function JobRow({job, onStatus, onAdjust}) {
+function JobRow({job, onStatus, onAdjust, onPropose}) {
   const [editing, setEditing] = useState(false);
   const [amount, setAmount] = useState('25');
   const [customAmount, setCustomAmount] = useState('');
   const [reason, setReason] = useState('Job completed sooner than estimated');
   const pending = job.status === 'Needs approval';
+  const awaitingCustomer = job.status === 'Awaiting customer approval';
   const originalPrice = Number(job.originalPrice ?? job.price ?? 0);
   const adjusted = Number(job.adjustmentAmount || 0);
   const submitAdjustment = (e) => {
@@ -280,13 +337,13 @@ function JobRow({job, onStatus, onAdjust}) {
     onAdjust(job.id, amount === 'custom' ? customAmount : amount, reason);
     setEditing(false);
   };
-  return <div className="job-row-wrap"><div className="job-row"><div className="date-tile"><CalendarDays size={17}/><span>{job.date}</span></div><div className="job-main"><strong>{job.service}</strong><span>{job.customer} · {job.time}{job.duration ? ` · ${job.duration} hr` : ''}</span><small><MapPin size={12}/>{job.address}</small>{job.notes && <small className="job-notes">Job details: {job.notes}</small>}{job.photoUrls?.length > 0 && <div className="job-photo-links">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View photo {index+1}</a>)}</div>}</div><div className="job-price">{job.price ? `$ ${job.price}` : 'Estimate'}{adjusted > 0 && <small className="adjusted-label">Final price</small>}</div><div className={pending ? 'status pending' : 'status approved'}>{job.status}</div>{pending && <div className="job-actions"><button className="approve" onClick={() => onStatus(job.id, 'Approved')} title="Approve"><Check size={16}/></button><button className="decline" onClick={() => onStatus(job.id, 'Declined')} title="Decline"><X size={16}/></button></div>}</div>{job.status === 'Approved' && originalPrice > 0 && <div className="adjustment-area">{adjusted > 0 && <div className="adjustment-summary">Original: ${originalPrice} · Adjustment: -${adjusted} · Final: ${job.price}{job.adjustmentReason ? ` · ${job.adjustmentReason}` : ''}</div>}<button className="adjust-link" onClick={() => setEditing(!editing)}>{adjusted > 0 ? 'Edit price adjustment' : 'Adjust final price / refund'}</button>{editing && <form className="adjust-form" onSubmit={submitAdjustment}><label>Adjustment amount<select value={amount} onChange={e=>setAmount(e.target.value)}><option value="25">30 minutes — $25</option><option value="50">1 hour — $50</option><option value="75">1.5 hours — $75</option><option value="custom">Custom amount</option></select></label>{amount === 'custom' && <label>Custom amount ($)<input type="number" min="0" max={originalPrice} step="0.01" value={customAmount} onChange={e=>setCustomAmount(e.target.value)} required/></label>}<label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} required/></label><div className="adjust-preview">Original ${originalPrice} − adjustment ${Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))} = final ${originalPrice-Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))}</div><div className="adjust-actions"><button type="button" className="secondary" onClick={()=>setEditing(false)}>Cancel</button><button type="submit" className="primary">Save adjustment</button></div><small>Records a price adjustment only. A real card refund requires payment processing to be connected.</small></form>}</div>}</div>;
+  return <div className="job-row-wrap"><div className="job-row"><div className="date-tile"><CalendarDays size={17}/><span>{job.date}</span></div><div className="job-main"><strong>{job.service}</strong><span>{job.customer} · {job.time}{job.duration ? ` · ${job.duration} hr` : ''}</span><small><MapPin size={12}/>{job.address}</small>{job.notes && <small className="job-notes">Job details: {job.notes}</small>}{job.photoUrls?.length > 0 && <div className="job-photo-links">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View photo {index+1}</a>)}</div>}</div><div className="job-price">{job.price ? `$ ${job.price}` : 'Estimate'}{adjusted > 0 && <small className="adjusted-label">Final price</small>}</div><div className={pending ? 'status pending' : 'status approved'}>{job.status}</div>{(pending || awaitingCustomer) && <div className="job-actions">{pending && <><button className="approve" onClick={() => onStatus(job.id, 'Approved')} title="Approve"><Check size={16}/></button><button className="decline" onClick={() => onStatus(job.id, 'Declined')} title="Decline"><X size={16}/></button></>}<button className="adjust-link" onClick={() => onPropose(job)} title="Adjust booking and send to customer">Adjust &amp; Send</button></div>}</div>{job.proposalStatus && <div className="proposal-status">Revised offer: {job.proposalStatus === 'awaiting_customer' ? 'Awaiting customer approval' : job.proposalStatus === 'accepted' ? 'Customer accepted' : job.proposalStatus === 'declined' ? 'Customer declined' : job.proposalStatus}</div>}{job.status === 'Approved' && originalPrice > 0 && <div className="adjustment-area">{adjusted > 0 && <div className="adjustment-summary">Original: ${originalPrice} · Adjustment: -${adjusted} · Final: ${job.price}{job.adjustmentReason ? ` · ${job.adjustmentReason}` : ''}</div>}<button className="adjust-link" onClick={() => setEditing(!editing)}>{adjusted > 0 ? 'Edit price adjustment' : 'Adjust final price / refund'}</button>{editing && <form className="adjust-form" onSubmit={submitAdjustment}><label>Adjustment amount<select value={amount} onChange={e=>setAmount(e.target.value)}><option value="25">30 minutes — $25</option><option value="50">1 hour — $50</option><option value="75">1.5 hours — $75</option><option value="custom">Custom amount</option></select></label>{amount === 'custom' && <label>Custom amount ($)<input type="number" min="0" max={originalPrice} step="0.01" value={customAmount} onChange={e=>setCustomAmount(e.target.value)} required/></label>}<label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} required/></label><div className="adjust-preview">Original ${originalPrice} − adjustment ${Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))} = final ${originalPrice-Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))}</div><div className="adjust-actions"><button type="button" className="secondary" onClick={()=>setEditing(false)}>Cancel</button><button type="submit" className="primary">Save adjustment</button></div><small>Records a price adjustment only. A real card refund requires payment processing to be connected.</small></form>}</div>}</div>;
 }
 
-function Bookings({jobs, loading, onStatus, onNew, onAdjust}) {
+function Bookings({jobs, loading, onStatus, onNew, onAdjust, onPropose}) {
   const [filter, setFilter] = useState('All');
   const filtered = jobs.filter(j => filter === 'All' || j.status === filter);
-  return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{['All','Needs approval','Approved','Declined'].map(f => <button key={f} className={filter === f ? 'filter active' : 'filter'} onClick={() => setFilter(f)}>{f}</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust}/>) : <Empty/>}</div></>;
+  return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{['All','Needs approval','Approved','Declined'].map(f => <button key={f} className={filter === f ? 'filter active' : 'filter'} onClick={() => setFilter(f)}>{f}</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose}/>) : <Empty/>}</div></>;
 }
 
 function Empty() { return <div className="empty"><CalendarDays size={24}/><strong>No bookings here yet</strong><span>New appointments will show up here.</span></div>; }
@@ -297,6 +354,33 @@ function Services() {
 
 function SettingsPage() {
   return <><PageHeading eyebrow="BUSINESS PROFILE" title="Settings" desc="Your business details and scheduling preferences."/><div className="settings-card"><div className="settings-title"><div className="service-symbol"><Hammer/></div><div><h3>Dusty's Handy Services</h3><p>Business profile</p></div></div><div className="setting-line"><span><Mail size={16}/> Business email</span><b>DustysHandyServices@gmail.com</b></div><div className="setting-line"><span><MapPin size={16}/> Service area</span><b>Festus and surrounding areas, MO</b></div><div className="setting-line"><span><Clock3 size={16}/> Scheduling</span><b>Weekday split shifts · Weekends flexible</b></div></div><div className="info-box"><strong>Calendar connection not active yet.</strong><p>We'll work on connecting your iPhone Calendar after the booking flow is in place. This preview does not read or change your personal calendar.</p></div></>;
+}
+
+
+function ProposalModal({ job, onClose, onSend }) {
+  const [date, setDate] = useState(job.rawDate || '');
+  const [time, setTime] = useState(job.rawTime || '09:00');
+  const [duration, setDuration] = useState(job.duration ? String(job.duration) : '1');
+  const [price, setPrice] = useState(String(job.price || 75));
+  const [notes, setNotes] = useState(job.notes || '');
+  const [saving, setSaving] = useState(false);
+  const submit = async (event) => {
+    event.preventDefault();
+    setSaving(true);
+    await onSend({ date, time, duration, price, notes });
+    setSaving(false);
+  };
+  return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}>
+    <form className="modal" onSubmit={submit}>
+      <div className="modal-head"><div><div className="eyebrow">REVISED BOOKING</div><h2>Adjust &amp; send</h2></div><button type="button" className="icon-button" onClick={onClose}><X/></button></div>
+      <p>Update the details below. The customer will receive a text with a secure link to review the changes.</p>
+      <label>Customer<input value={job.customer} readOnly/></label>
+      <div className="form-grid"><label>New date<input type="date" required value={date} onChange={e=>setDate(e.target.value)}/></label><label>New time<select required value={time} onChange={e=>setTime(e.target.value)}>{Array.from({length:96},(_,i)=>{const h=Math.floor(i/4),m=(i%4)*15,v=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;return <option key={v} value={v}>{new Date(2000,0,1,h,m).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</option>;})}</select></label></div>
+      <div className="form-grid"><label>Duration<select value={duration} onChange={e=>setDuration(e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours===1?'hour':'hours'}</option>)}<option value="quote">Quote required</option></select></label><label>Proposed price ($)<input type="number" min="0" step="0.01" required value={price} onChange={e=>setPrice(e.target.value)}/></label></div>
+      <label>Job details<textarea rows="3" value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Updated job details or notes"/></label>
+      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" type="submit" disabled={saving}>{saving?'Preparing text…':'Create proposal & text customer'}</button></div>
+    </form>
+  </div>;
 }
 
 function BookingModal({onClose, onSave}) {
@@ -409,6 +493,64 @@ function CustomerBooking() {
   </div>;
 }
 
+
+function CustomerProposal() {
+  const token = new URLSearchParams(window.location.search).get('token') || '';
+  const [proposal, setProposal] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const endpoint = 'https://grxrmhfrlurrimhfaxwu.supabase.co/functions/v1/Booking-response';
+
+  useEffect(() => {
+    let active = true;
+    fetch(`${endpoint}?token=${encodeURIComponent(token)}`)
+      .then(async response => {
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'This approval link is no longer available.');
+        if (active) setProposal(result.proposal);
+      })
+      .catch(error => { if (active) setMessage(error.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
+
+  const respond = async (answer) => {
+    setBusy(true);
+    setMessage('');
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, response: answer })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'We could not record your response.');
+      setMessage(result.message);
+      setProposal(null);
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <div className="customer-page">
+    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><span>BOOKING UPDATE</span></header>
+    <main className="customer-content">
+      <div className="customer-hero"><div className="eyebrow">DUSTY'S HANDY SERVICES</div><h1>Review your updated booking.</h1><p>Please check the proposed details below and let us know if they work for you.</p></div>
+      {loading ? <div className="customer-success">Loading your booking update…</div> : proposal ? <div className="customer-success">
+        <h2>{proposal.service}</h2>
+        <div className="proposal-review"><p><strong>Date:</strong> {new Date(`${proposal.date}T12:00:00`).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Time:</strong> {formatBookingTime(proposal.time)}</p><p><strong>Estimated duration:</strong> {proposal.duration === 'quote' ? 'Quote required' : `${proposal.duration} hours`}</p><p><strong>Proposed price:</strong> ${Number(proposal.price).toFixed(2)}</p>{proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}</div>
+        <p>Accepting confirms these revised booking details. If you decline, Dusty will be notified.</p>
+        <div className="modal-actions"><button className="secondary" disabled={busy} onClick={()=>respond('declined')}>Decline changes</button><button className="primary" disabled={busy} onClick={()=>respond('accepted')}>{busy?'Sending…':'Accept changes'}</button></div>
+      </div> : <div className="customer-success"><h2>{message || 'This link is unavailable.'}</h2><p>If you need help, please contact Dusty's Handy Services directly.</p></div>}
+      {message && proposal && <p className="customer-disclaimer" role="alert">{message}</p>}
+      <footer className="customer-footer">Dusty's Handy Services · Festus, Missouri and surrounding areas</footer>
+    </main>
+  </div>;
+}
+
 function PasswordRecovery() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -489,4 +631,5 @@ function PasswordRecovery() {
 }
 
 const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
-createRoot(document.getElementById('root')).render(isRecoveryLink ? <PasswordRecovery/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
+const isProposalLink = new URLSearchParams(window.location.search).has('proposal');
+createRoot(document.getElementById('root')).render(isRecoveryLink ? <PasswordRecovery/> : isProposalLink ? <CustomerProposal/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
