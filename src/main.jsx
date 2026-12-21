@@ -10,10 +10,10 @@ const initialJobs = [
 ];
 
 const services = [
-  { name: 'Furniture assembly', detail: 'Beds, desks, shelving and more', mode: 'Request approval', price: 'Starting at $75 · first hour, then $25 per half-hour' },
-  { name: 'Grill assembly', detail: 'Gas and charcoal grill assembly', mode: 'Instant booking', price: 'Starting at $75 · first hour, then $25 per half-hour' },
-  { name: 'TV mounting', detail: 'TV mounting and setup', mode: 'Instant booking', price: 'Starting at $75 · first hour, then $25 per half-hour' },
-  { name: 'General handyman service', detail: 'Small repairs, maintenance and general home projects', mode: 'Request approval', price: 'Starting at $75 · first hour, then $25 per half-hour' }
+  { name: 'Furniture assembly', detail: 'Beds, desks, shelving and more', typical: 'Time varies by item and complexity.', mode: 'Request approval', price: 'Starting at $75 · first hour, then $25 per half-hour' },
+  { name: 'Grill assembly', detail: 'Gas and charcoal grill assembly', typical: 'Typically about 1.5–3 hours.', mode: 'Instant booking', price: 'Starting at $75 · first hour, then $25 per half-hour' },
+  { name: 'TV mounting', detail: 'TV mounting and setup', typical: 'A typical TV mount takes about 1.5 hours.', mode: 'Instant booking', price: 'Starting at $75 · first hour, then $25 per half-hour' },
+  { name: 'General handyman service', detail: 'Small repairs, maintenance and general home projects', typical: 'Time depends on the task and what needs to be done.', mode: 'Request approval', price: 'Starting at $75 · first hour, then $25 per half-hour' }
 ];
 
 function App() {
@@ -139,7 +139,7 @@ function Bookings({jobs, onStatus, onNew, onAdjust}) {
 function Empty() { return <div className="empty"><CalendarDays size={24}/><strong>No bookings here yet</strong><span>New appointments will show up here.</span></div>; }
 
 function Services() {
-  return <><PageHeading eyebrow="WHAT YOU OFFER" title="Your services" desc="A starting list of services for your customers."/><div className="service-grid">{services.map((s,i) => <div className="service-card" key={s.name}><div className="service-symbol"><Wrench size={19}/></div><div className="service-info"><h3>{s.name}</h3><p>{s.detail}</p><strong>{s.price}</strong></div><span className={s.mode === 'Instant booking' ? 'service-mode instant' : 'service-mode'}>{s.mode}</span></div>)}</div><div className="info-box"><strong>Pricing includes the first hour.</strong><p>Each service starts at $75 for the first hour. Additional time is billed in 30-minute increments at $25 each ($50 per hour). Customers can request more time; you'll confirm the job scope before approval. For example, grill assembly commonly takes 1.5–3 hours, estimated at $100–$175.</p></div></>;
+  return <><PageHeading eyebrow="WHAT YOU OFFER" title="Your services" desc="A starting list of services for your customers."/><div className="service-grid">{services.map((s,i) => <div className="service-card" key={s.name}><div className="service-symbol"><Wrench size={19}/></div><div className="service-info"><h3>{s.name}</h3><p>{s.detail}</p><strong>{s.price}</strong><small className="service-typical">{s.typical}</small></div><span className={s.mode === 'Instant booking' ? 'service-mode instant' : 'service-mode'}>{s.mode}</span></div>)}</div><div className="info-box"><strong>Pricing includes the first hour.</strong><p>Each service starts at $75 for the first hour. Additional time is billed in 30-minute increments at $25 each ($50 per hour). Customers can request more time; you'll confirm the job scope before approval. For example, grill assembly commonly takes 1.5–3 hours, estimated at $100–$175.</p></div></>;
 }
 
 function SettingsPage() {
@@ -172,13 +172,13 @@ function CustomerBooking() {
       {submitted ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>Thanks, {form.customer}!</h2><p>Your booking form is ready. This preview isn't connected to the business's live booking system yet, so your request has not been sent to Dusty's.</p><button className="primary" onClick={() => setSubmitted(false)}>Back to booking form</button></div> :
       <form className="customer-form" onSubmit={submit}>
         <div className="customer-form-heading"><div><h2>Request an appointment</h2><p>Fill in the details below to get started.</p></div><span className={instant ? 'service-mode instant' : 'service-mode'}>{instant ? 'Instant booking service' : 'Owner approval required'}</span></div>
-        <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name} value={s.name}>{s.name}</option>)}</select></label>
+        <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name} value={s.name}>{s.name}</option>)}</select><small className="customer-typical">{services.find(s=>s.name === form.service)?.typical}</small></label>
         <div className="customer-grid"><label>Your name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Full name"/></label><label>Phone number<input required type="tel" value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Best number to reach you"/></label></div>
         <label>Email address <span className="optional">(optional)</span><input type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com"/></label>
         <label>Job address<input required value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street address, city, ZIP"/></label>
         <div className="customer-grid"><label>Preferred date<input required type="date" min={new Date().toISOString().slice(0,10)} value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred start time<input required type="time" value={form.time} onChange={e=>update('time',e.target.value)}/></label></div>
         <label>How much time should we allow?<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}</select></label>
-        <div className="customer-price"><div><span>Estimated service price</span><strong>${price}</strong></div><small>First hour $75, then $25 for each additional half-hour. Final price may change if the job scope differs.</small></div>
+        <div className="customer-price"><div><span>Estimated service price</span><strong>${price}</strong></div><small>First hour $75, then $25 for each additional half-hour. Final price and time may vary with the job, setup, and complexity. Typical times are estimates, not guarantees.</small></div>
         <div className="customer-booking-note"><strong>{instant ? 'Instant-booking service' : 'This job needs approval'}</strong><p>{instant ? 'Your selected service is eligible for instant booking. Availability will be confirmed when live scheduling is connected.' : 'Dusty will review the job details and contact you to confirm the scope and appointment.'}</p></div>
         <button className="primary customer-submit" type="submit">Continue <ChevronRight size={17}/></button>
         <p className="customer-disclaimer">Booking preview only. No appointment is confirmed or sent yet.</p>
