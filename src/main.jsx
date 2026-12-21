@@ -10,9 +10,9 @@ const initialJobs = [
 ];
 
 const services = [
-  { name: 'Furniture assembly', detail: 'Beds, desks, shelving and more', mode: 'Request approval', price: 'Starting at $75 · includes first hour · then $50/hour' },
+  { name: 'Furniture assembly', detail: 'Beds, desks, shelving and more', mode: 'Request approval', price: 'Starting at $100 · includes 1.5 hours · then $25 per additional half-hour' },
   { name: 'Grill assembly', detail: 'Gas and charcoal grill assembly', mode: 'Instant booking', price: 'Starting at $75 · includes first hour · then $50/hour' },
-  { name: 'TV mounting', detail: 'TV mounting and setup', mode: 'Instant booking', price: 'Starting at $100 · includes first hour · then $50/hour' },
+  { name: 'TV mounting', detail: 'TV mounting and setup', mode: 'Instant booking', price: 'Starting at $125 · includes 1.5 hours · then $25 per additional half-hour' },
   { name: 'General handyman service', detail: 'Small repairs, maintenance and general home projects', mode: 'Request approval', price: 'Starting at $100 · includes first hour · then $50/hour' }
 ];
 
@@ -116,7 +116,7 @@ function Bookings({jobs, onStatus, onNew}) {
 function Empty() { return <div className="empty"><CalendarDays size={24}/><strong>No bookings here yet</strong><span>New appointments will show up here.</span></div>; }
 
 function Services() {
-  return <><PageHeading eyebrow="WHAT YOU OFFER" title="Your services" desc="A starting list of services for your customers."/><div className="service-grid">{services.map((s,i) => <div className="service-card" key={s.name}><div className="service-symbol"><Wrench size={19}/></div><div className="service-info"><h3>{s.name}</h3><p>{s.detail}</p><strong>{s.price}</strong></div><span className={s.mode === 'Instant booking' ? 'service-mode instant' : 'service-mode'}>{s.mode}</span></div>)}</div><div className="info-box"><strong>Pricing includes the first hour.</strong><p>Each service starts at its listed price for up to one hour. Additional time is $50 per hour.</p></div></>;
+  return <><PageHeading eyebrow="WHAT YOU OFFER" title="Your services" desc="A starting list of services for your customers."/><div className="service-grid">{services.map((s,i) => <div className="service-card" key={s.name}><div className="service-symbol"><Wrench size={19}/></div><div className="service-info"><h3>{s.name}</h3><p>{s.detail}</p><strong>{s.price}</strong></div><span className={s.mode === 'Instant booking' ? 'service-mode instant' : 'service-mode'}>{s.mode}</span></div>)}</div><div className="info-box"><strong>Pricing includes the first 1.5 hours.</strong><p>Each service starts at its listed price for up to 1.5 hours. Additional time is billed in 30-minute increments at $25 each. Customers may request more time; you'll confirm the job scope before approval.</p></div></>;
 }
 
 function SettingsPage() {
