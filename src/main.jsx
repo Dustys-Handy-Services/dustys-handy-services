@@ -115,7 +115,9 @@ function mapDatabaseBooking(row) {
     type: row.booking_type === 'instant' ? 'Instant booking' : 'Approval required',
     price: Number(row.final_price ?? row.estimated_price ?? 0),
     originalPrice: Number(row.estimated_price ?? 0),
-    notes: row.notes
+    notes: row.notes,
+    photoPaths: Array.isArray(row.photo_paths) ? row.photo_paths : [],
+    photoUrls: []
   };
 }
 
@@ -138,7 +140,15 @@ function App({ onSignOut }) {
       if (error) {
         setNotice('We could not load bookings. Please refresh and try again.');
       } else {
-        setJobs((data || []).map(mapDatabaseBooking));
+        const mapped = await Promise.all((data || []).map(async row => {
+          const job = mapDatabaseBooking(row);
+          if (job.photoPaths.length) {
+            const { data: signed } = await supabase.storage.from('booking-photos').createSignedUrls(job.photoPaths, 3600);
+            job.photoUrls = (signed || []).filter(item => item.signedUrl).map(item => item.signedUrl);
+          }
+          return job;
+        }));
+        if (active) setJobs(mapped);
       }
       setLoadingBookings(false);
     };
@@ -248,7 +258,7 @@ function JobRow({job, onStatus, onAdjust}) {
     onAdjust(job.id, amount === 'custom' ? customAmount : amount, reason);
     setEditing(false);
   };
-  return <div className="job-row-wrap"><div className="job-row"><div className="date-tile"><CalendarDays size={17}/><span>{job.date}</span></div><div className="job-main"><strong>{job.service}</strong><span>{job.customer} · {job.time}{job.duration ? ` · ${job.duration} hr` : ''}</span><small><MapPin size={12}/>{job.address}</small></div><div className="job-price">{job.price ? `$ ${job.price}` : 'Estimate'}{adjusted > 0 && <small className="adjusted-label">Final price</small>}</div><div className={pending ? 'status pending' : 'status approved'}>{job.status}</div>{pending && <div className="job-actions"><button className="approve" onClick={() => onStatus(job.id, 'Approved')} title="Approve"><Check size={16}/></button><button className="decline" onClick={() => onStatus(job.id, 'Declined')} title="Decline"><X size={16}/></button></div>}</div>{job.status === 'Approved' && originalPrice > 0 && <div className="adjustment-area">{adjusted > 0 && <div className="adjustment-summary">Original: ${originalPrice} · Adjustment: -${adjusted} · Final: ${job.price}{job.adjustmentReason ? ` · ${job.adjustmentReason}` : ''}</div>}<button className="adjust-link" onClick={() => setEditing(!editing)}>{adjusted > 0 ? 'Edit price adjustment' : 'Adjust final price / refund'}</button>{editing && <form className="adjust-form" onSubmit={submitAdjustment}><label>Adjustment amount<select value={amount} onChange={e=>setAmount(e.target.value)}><option value="25">30 minutes — $25</option><option value="50">1 hour — $50</option><option value="75">1.5 hours — $75</option><option value="custom">Custom amount</option></select></label>{amount === 'custom' && <label>Custom amount ($)<input type="number" min="0" max={originalPrice} step="0.01" value={customAmount} onChange={e=>setCustomAmount(e.target.value)} required/></label>}<label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} required/></label><div className="adjust-preview">Original ${originalPrice} − adjustment ${Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))} = final ${originalPrice-Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))}</div><div className="adjust-actions"><button type="button" className="secondary" onClick={()=>setEditing(false)}>Cancel</button><button type="submit" className="primary">Save adjustment</button></div><small>Records a price adjustment only. A real card refund requires payment processing to be connected.</small></form>}</div>}</div>;
+  return <div className="job-row-wrap"><div className="job-row"><div className="date-tile"><CalendarDays size={17}/><span>{job.date}</span></div><div className="job-main"><strong>{job.service}</strong><span>{job.customer} · {job.time}{job.duration ? ` · ${job.duration} hr` : ''}</span><small><MapPin size={12}/>{job.address}</small>{job.notes && <small className="job-notes">Job details: {job.notes}</small>}{job.photoUrls?.length > 0 && <div className="job-photo-links">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View photo {index+1}</a>)}</div>}</div><div className="job-price">{job.price ? `$ ${job.price}` : 'Estimate'}{adjusted > 0 && <small className="adjusted-label">Final price</small>}</div><div className={pending ? 'status pending' : 'status approved'}>{job.status}</div>{pending && <div className="job-actions"><button className="approve" onClick={() => onStatus(job.id, 'Approved')} title="Approve"><Check size={16}/></button><button className="decline" onClick={() => onStatus(job.id, 'Declined')} title="Decline"><X size={16}/></button></div>}</div>{job.status === 'Approved' && originalPrice > 0 && <div className="adjustment-area">{adjusted > 0 && <div className="adjustment-summary">Original: ${originalPrice} · Adjustment: -${adjusted} · Final: ${job.price}{job.adjustmentReason ? ` · ${job.adjustmentReason}` : ''}</div>}<button className="adjust-link" onClick={() => setEditing(!editing)}>{adjusted > 0 ? 'Edit price adjustment' : 'Adjust final price / refund'}</button>{editing && <form className="adjust-form" onSubmit={submitAdjustment}><label>Adjustment amount<select value={amount} onChange={e=>setAmount(e.target.value)}><option value="25">30 minutes — $25</option><option value="50">1 hour — $50</option><option value="75">1.5 hours — $75</option><option value="custom">Custom amount</option></select></label>{amount === 'custom' && <label>Custom amount ($)<input type="number" min="0" max={originalPrice} step="0.01" value={customAmount} onChange={e=>setCustomAmount(e.target.value)} required/></label>}<label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} required/></label><div className="adjust-preview">Original ${originalPrice} − adjustment ${Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))} = final ${originalPrice-Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))}</div><div className="adjust-actions"><button type="button" className="secondary" onClick={()=>setEditing(false)}>Cancel</button><button type="submit" className="primary">Save adjustment</button></div><small>Records a price adjustment only. A real card refund requires payment processing to be connected.</small></form>}</div>}</div>;
 }
 
 function Bookings({jobs, loading, onStatus, onNew, onAdjust}) {
@@ -277,7 +287,8 @@ function BookingModal({onClose, onSave}) {
 
 
 function CustomerBooking() {
-  const [form, setForm] = useState({ customer: '', phone: '', email: '', service: 'Grill assembly', date: '', time: '', address: '', duration: '1' });
+  const [form, setForm] = useState({ customer: '', phone: '', email: '', service: 'Grill assembly', date: '', time: '', address: '', duration: '1', notes: '' });
+  const [photos, setPhotos] = useState([]);
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -288,6 +299,28 @@ function CustomerBooking() {
     e.preventDefault();
     setSubmitting(true);
     setSubmitError('');
+    if (photos.length > 5) {
+      setSubmitting(false);
+      setSubmitError('Please choose no more than 5 photos.');
+      return;
+    }
+    if (photos.some(file => file.size > 8 * 1024 * 1024)) {
+      setSubmitting(false);
+      setSubmitError('Each photo must be 8 MB or smaller.');
+      return;
+    }
+    const photoPaths = [];
+    for (const file of photos) {
+      const extension = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const path = `${crypto.randomUUID()}/${crypto.randomUUID()}.${extension}`;
+      const { error: uploadError } = await supabase.storage.from('booking-photos').upload(path, file, { contentType: file.type, upsert: false });
+      if (uploadError) {
+        setSubmitting(false);
+        setSubmitError('We could not upload your photos. Please try again, or send the request without photos.');
+        return;
+      }
+      photoPaths.push(path);
+    }
     const { error } = await supabase.from('bookings').insert({
       customer: form.customer.trim(),
       phone: form.phone.trim(),
@@ -298,7 +331,9 @@ function CustomerBooking() {
       address: form.address.trim(),
       duration: String(form.duration),
       booking_type: 'approval',
-      estimated_price: price === null ? 0 : price
+      estimated_price: price === null ? 0 : price,
+      notes: form.notes.trim() || null,
+      photo_paths: photoPaths
     });
     setSubmitting(false);
     if (error) {
@@ -319,6 +354,8 @@ function CustomerBooking() {
         <label>Email address <span className="optional">(optional)</span><input type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com"/></label>
         <label>Job address<input required value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street address, city, ZIP"/></label>
         <div className="customer-grid"><label>Preferred date<input required type="date" min={new Date().toISOString().slice(0,10)} value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred start time<select required value={form.time} onChange={e=>update('time',e.target.value)}><option value="">Choose a time</option>{Array.from({length:96},(_,i)=>{const h=Math.floor(i/4),m=(i%4)*15,v=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;return <option key={v} value={v}>{new Date(2000,0,1,h,m).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</option>;})}</select></label></div>
+        <label>Describe the job <span className="optional">(optional, but helpful)</span><textarea rows="4" value={form.notes} onChange={e=>update('notes',e.target.value)} placeholder="For example: assemble a king-size bed, two nightstands, and a dresser." /></label>
+        <label>Attach photos <span className="optional">(optional · up to 5 photos)</span><input type="file" accept="image/jpeg,image/png,image/heic,image/heif" multiple onChange={e=>setPhotos(Array.from(e.target.files || []).slice(0,5))}/><small className="customer-typical">JPG, PNG, or HEIC. Maximum 8 MB per photo. {photos.length} selected.</small></label>
         <label>How much time should we allow?<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}<option value="quote">More than 8 hours — Request a quote</option></select></label>
         <div className="customer-price"><div><span>{price === null ? 'Pricing' : 'Estimated service price'}</span><strong>{price === null ? 'Quote required' : `${price}`}</strong></div><small>{price === null ? 'For jobs over 8 hours, tell us what you need and Dusty will review the details and provide a custom quote before scheduling.' : 'First hour $75, then $25 for each additional half-hour. Final price and time may vary with the job, setup, and complexity. Typical times are estimates, not guarantees.'}</small></div>
         <div className="customer-booking-note"><strong>Owner approval required</strong><p>{form.duration === 'quote' ? 'This is a larger project. Dusty will review the details and contact you with a custom quote before scheduling.' : 'Dusty will review the job details and requested time, then contact you to confirm the appointment.'}</p></div>
