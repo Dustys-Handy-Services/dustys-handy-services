@@ -18,3 +18,13 @@
 
 .customer-form textarea{display:block;width:100%;margin-top:6px;padding:12px;border:1px solid #dfe5df;border-radius:8px;color:#26372d;background:#fff;font:inherit;font-size:12px;resize:vertical;min-height:100px;outline:none}.customer-form textarea:focus{border-color:#68846e}.customer-form input[type=file]{padding:10px;background:#f8faf8}.job-notes{display:block!important;white-space:pre-wrap;line-height:1.5;color:#607266!important;margin-top:7px!important}.job-photo-links{display:flex;gap:10px;flex-wrap:wrap;margin-top:7px}.job-photo-links a{font-size:10px;color:#476b50;font-weight:700;text-decoration:underline}
 @media(max-width:700px){.job-photo-links{margin-top:6px}}
+
+
+/* Revised booking proposal review */
+.job-actions .adjust-link{width:auto;min-height:28px;padding:6px 9px;border-radius:7px;background:#f1f5f1;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center}
+.proposal-status{font-size:10px;color:#6c786f;padding:7px 0 0 12px}
+.modal textarea{display:block;width:100%;margin-top:6px;padding:10px 11px;border:1px solid #dfe5df;border-radius:7px;color:#26372d;background:#fff;font:inherit;font-size:12px;resize:vertical;min-height:75px}
+.proposal-review{text-align:left;background:#f5f7f5;border:1px solid #e5ebe5;border-radius:9px;padding:14px 16px;margin:18px 0}
+.proposal-review p{max-width:none;margin:7px 0;font-size:12px;color:#58675d;line-height:1.55}
+.customer-success .modal-actions{justify-content:center;flex-wrap:wrap}
+@media(max-width:600px){.job-actions{flex-wrap:wrap}.job-actions .adjust-link{font-size:9px;padding:6px 7px}.proposal-review{padding:12px}}
