@@ -501,6 +501,7 @@ function CustomerProposal() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [responded, setResponded] = useState(false);
   const endpoint = 'https://grxrmhfrlurrimhfaxwu.supabase.co/functions/v1/Booking-response';
 
   useEffect(() => {
@@ -528,6 +529,7 @@ function CustomerProposal() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'We could not record your response.');
       setMessage(result.message);
+      setResponded(true);
       setProposal(null);
     } catch (error) {
       setMessage(error.message);
@@ -540,7 +542,7 @@ function CustomerProposal() {
     <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><span>BOOKING UPDATE</span></header>
     <main className="customer-content">
       <div className="customer-hero"><div className="eyebrow">DUSTY'S HANDY SERVICES</div><h1>Review your updated booking.</h1><p>Please check the proposed details below and let us know if they work for you.</p></div>
-      {loading ? <div className="customer-success">Loading your booking update…</div> : proposal ? <div className="customer-success">
+      {loading ? <div className="customer-success">Loading your booking update…</div> : responded ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>{message}</h2><p>{message.includes('accepted') ? 'Your revised booking is confirmed. Thank you for choosing Dusty\'s Handy Services!' : 'Dusty has been notified of your response. If you have questions, please contact Dusty\'s Handy Services directly.'}</p></div> : proposal ? <div className="customer-success">
         <h2>{proposal.service}</h2>
         <div className="proposal-review"><p><strong>Date:</strong> {new Date(`${proposal.date}T12:00:00`).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Time:</strong> {formatBookingTime(proposal.time)}</p><p><strong>Estimated duration:</strong> {proposal.duration === 'quote' ? 'Quote required' : `${proposal.duration} hours`}</p><p><strong>Proposed price:</strong> ${Number(proposal.price).toFixed(2)}</p>{proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}</div>
         <p>Accepting confirms these revised booking details. If you decline, Dusty will be notified.</p>
