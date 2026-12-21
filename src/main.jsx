@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users } from 'lucide-react';
 import './styles.css';
+import { supabase } from './supabase';
 
 const initialJobs = [
   { id: 1, customer: 'Sample customer', service: 'TV mounting', date: 'Today', time: '10:00 AM', address: 'Festus, MO', status: 'Approved', type: 'Instant booking', price: 95 },
@@ -158,18 +159,39 @@ function BookingModal({onClose, onSave}) {
 function CustomerBooking() {
   const [form, setForm] = useState({ customer: '', phone: '', email: '', service: 'Grill assembly', date: '', time: '', address: '', duration: '1' });
   const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const update = (key, value) => setForm(old => ({ ...old, [key]: value }));
   const instant = ['Grill assembly', 'TV mounting'].includes(form.service);
   const price = form.duration === 'quote' ? null : 75 + Math.round((Number(form.duration) - 1) * 2) * 25;
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault();
+    setSubmitting(true);
+    setSubmitError('');
+    const { error } = await supabase.from('bookings').insert({
+      customer: form.customer.trim(),
+      phone: form.phone.trim(),
+      email: form.email.trim() || null,
+      service: form.service,
+      booking_date: form.date,
+      booking_time: form.time,
+      address: form.address.trim(),
+      duration: String(form.duration),
+      booking_type: instant && form.duration !== 'quote' ? 'instant' : 'approval',
+      estimated_price: price === null ? 0 : price
+    });
+    setSubmitting(false);
+    if (error) {
+      setSubmitError('We could not send your request right now. Please try again or contact Dusty directly.');
+      return;
+    }
     setSubmitted(true);
   };
   return <div className="customer-page">
     <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><span>BOOK A SERVICE</span></header>
     <main className="customer-content">
       <div className="customer-hero"><div className="eyebrow">LOCAL HELP YOU CAN COUNT ON</div><h1>Let's get that project done.</h1><p>Tell us what you need, and we'll help get it on the schedule.</p></div>
-      {submitted ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>Thanks, {form.customer}!</h2><p>Your booking form is ready. This preview isn't connected to the business's live booking system yet, so your request has not been sent to Dusty's.</p><button className="primary" onClick={() => setSubmitted(false)}>Back to booking form</button></div> :
+      {submitted ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>Thanks, {form.customer}!</h2><p>Your request has been sent to Dusty's Handy Services. It is not confirmed yet; Dusty will review it and contact you to confirm availability and details.</p><button className="primary" onClick={() => setSubmitted(false)}>Back to booking form</button></div> :
       <form className="customer-form" onSubmit={submit}>
         <div className="customer-form-heading"><div><h2>Request an appointment</h2><p>Fill in the details below to get started.</p></div><span className={instant ? 'service-mode instant' : 'service-mode'}>{instant && form.duration !== 'quote' ? 'Instant booking service' : 'Owner approval required'}</span></div>
         <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name} value={s.name}>{s.name}</option>)}</select><small className="customer-typical">{services.find(s=>s.name === form.service)?.typical}</small></label>
@@ -180,8 +202,9 @@ function CustomerBooking() {
         <label>How much time should we allow?<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}<option value="quote">More than 8 hours — Request a quote</option></select></label>
         <div className="customer-price"><div><span>{price === null ? 'Pricing' : 'Estimated service price'}</span><strong>{price === null ? 'Quote required' : `${price}`}</strong></div><small>{price === null ? 'For jobs over 8 hours, tell us what you need and Dusty will review the details and provide a custom quote before scheduling.' : 'First hour $75, then $25 for each additional half-hour. Final price and time may vary with the job, setup, and complexity. Typical times are estimates, not guarantees.'}</small></div>
         <div className="customer-booking-note"><strong>{instant && form.duration !== 'quote' ? 'Instant-booking service' : 'This job needs approval'}</strong><p>{instant && form.duration !== 'quote' ? 'Your selected service is eligible for instant booking. Availability will be confirmed when live scheduling is connected.' : form.duration === 'quote' ? 'This is a larger project. Dusty will review the details and contact you with a custom quote before scheduling.' : 'Dusty will review the job details and contact you to confirm the scope and appointment.'}</p></div>
-        <button className="primary customer-submit" type="submit">Continue <ChevronRight size={17}/></button>
-        <p className="customer-disclaimer">Booking preview only. No appointment is confirmed or sent yet.</p>
+        <button className="primary customer-submit" type="submit" disabled={submitting}>{submitting ? 'Sending request…' : 'Send booking request'} <ChevronRight size={17}/></button>
+        {submitError && <p role="alert" className="customer-disclaimer">{submitError}</p>}
+        <p className="customer-disclaimer">Submitting a request does not confirm an appointment. Dusty will review and confirm availability.</p>
       </form>}
       <footer className="customer-footer">Dusty's Handy Services · Festus, Missouri and surrounding areas</footer>
     </main>
