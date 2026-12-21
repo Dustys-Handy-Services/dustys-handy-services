@@ -59,7 +59,7 @@ function App() {
   }
 
   function addBooking(data) {
-    const next = [{ ...data, id: Date.now(), status: data.type === 'Instant booking' ? 'Approved' : 'Needs approval' }, ...jobs];
+    const next = [{ ...data, id: Date.now(), status: data.type === 'Instant booking' && data.duration !== 'quote' ? 'Approved' : 'Needs approval' }, ...jobs];
     saveJobs(next);
     setShowForm(false);
     setPage('Bookings');
@@ -177,8 +177,8 @@ function CustomerBooking() {
         <label>Email address <span className="optional">(optional)</span><input type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com"/></label>
         <label>Job address<input required value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street address, city, ZIP"/></label>
         <div className="customer-grid"><label>Preferred date<input required type="date" min={new Date().toISOString().slice(0,10)} value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred start time<input required type="time" step="900" value={form.time} onChange={e=>update('time',e.target.value)}/></label></div>
-        <label>How much time should we allow?<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}</select></label>
-        <div className="customer-price"><div><span>Estimated service price</span><strong>${price}</strong></div><small>First hour $75, then $25 for each additional half-hour. Final price and time may vary with the job, setup, and complexity. Typical times are estimates, not guarantees.</small></div>
+        <label>How much time should we allow?<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}<option value="quote">More than 8 hours — Request a quote</option></select></label>
+        <div className="customer-price"><div><span>{price === null ? 'Pricing' : 'Estimated service price'}</span><strong>{price === null ? 'Quote required' : `${price}`}</strong></div><small>{price === null ? 'For jobs over 8 hours, tell us what you need and Dusty will review the details and provide a custom quote before scheduling.' : 'First hour $75, then $25 for each additional half-hour. Final price and time may vary with the job, setup, and complexity. Typical times are estimates, not guarantees.'}</small></div>
         <div className="customer-booking-note"><strong>{instant && form.duration !== 'quote' ? 'Instant-booking service' : 'This job needs approval'}</strong><p>{instant && form.duration !== 'quote' ? 'Your selected service is eligible for instant booking. Availability will be confirmed when live scheduling is connected.' : form.duration === 'quote' ? 'This is a larger project. Dusty will review the details and contact you with a custom quote before scheduling.' : 'Dusty will review the job details and contact you to confirm the scope and appointment.'}</p></div>
         <button className="primary customer-submit" type="submit">Continue <ChevronRight size={17}/></button>
         <p className="customer-disclaimer">Booking preview only. No appointment is confirmed or sent yet.</p>
