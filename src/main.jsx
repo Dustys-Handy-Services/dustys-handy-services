@@ -211,4 +211,56 @@ function CustomerBooking() {
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(window.location.search.includes('book') ? <CustomerBooking/> : <App/>);
+function PasswordRecovery() {
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [complete, setComplete] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setErrorMessage('');
+    if (password.length < 8) {
+      setErrorMessage('Please choose a password with at least 8 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setErrorMessage('Those passwords do not match. Please try again.');
+      return;
+    }
+    setSubmitting(true);
+    const { error } = await supabase.auth.updateUser({ password });
+    setSubmitting(false);
+    if (error) {
+      setErrorMessage(error.message || 'We could not update your password. The reset link may have expired or already been used.');
+      return;
+    }
+    setComplete(true);
+  };
+
+  return <div className="recovery-page">
+    <div className="recovery-card">
+      <div className="recovery-brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div>
+      {complete ? <>
+        <div className="success-icon"><Check size={25}/></div>
+        <h1>Password updated!</h1>
+        <p>Your password has been changed successfully. You can now return to your owner dashboard and sign in with your new password.</p>
+        <button className="primary recovery-submit" onClick={() => { window.location.href = window.location.pathname; }}>Return to dashboard</button>
+      </> : <>
+        <div className="eyebrow">ACCOUNT SECURITY</div>
+        <h1>Choose a new password</h1>
+        <p>Enter and confirm the new password for your Dusty's Handy Services owner account.</p>
+        <form onSubmit={submit}>
+          <label>New password<input type="password" autoComplete="new-password" minLength="8" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 8 characters"/></label>
+          <label>Confirm new password<input type="password" autoComplete="new-password" minLength="8" required value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} placeholder="Enter it again"/></label>
+          {errorMessage && <div className="recovery-error" role="alert">{errorMessage}</div>}
+          <button className="primary recovery-submit" type="submit" disabled={submitting}>{submitting ? 'Updating password…' : 'Save new password'}</button>
+        </form>
+      </>}
+    </div>
+  </div>;
+}
+
+const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
+createRoot(document.getElementById('root')).render(isRecoveryLink ? <PasswordRecovery/> : window.location.search.includes('book') ? <CustomerBooking/> : <App/>);
