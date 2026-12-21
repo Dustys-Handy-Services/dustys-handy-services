@@ -190,9 +190,31 @@ function App({ onSignOut }) {
     setTimeout(() => setNotice(''), 3200);
   }
 
-  function addBooking(data) {
-    const next = [{ ...data, id: Date.now(), status: 'Needs approval' }, ...jobs];
-    saveJobs(next);
+  async function addBooking(data) {
+    const { data: row, error } = await supabase.from('bookings').insert({
+      customer: data.customer.trim(),
+      phone: data.phone.trim() || '',
+      email: null,
+      service: data.service,
+      booking_date: data.date,
+      booking_time: data.time,
+      address: data.address.trim() || '',
+      duration: String(data.duration),
+      booking_type: 'approval',
+      estimated_price: data.price,
+      notes: data.notes.trim() || null,
+      photo_paths: data.photoPaths || []
+    }).select().single();
+    if (error) {
+      setNotice('We could not save that booking. Please try again.');
+      return;
+    }
+    const job = mapDatabaseBooking(row);
+    if (job.photoPaths.length) {
+      const { data: signed } = await supabase.storage.from('booking-photos').createSignedUrls(job.photoPaths, 3600);
+      job.photoUrls = (signed || []).filter(item => item.signedUrl).map(item => item.signedUrl);
+    }
+    saveJobs([job, ...jobs]);
     setShowForm(false);
     setPage('Bookings');
     setNotice('Booking added to your schedule.');
@@ -278,11 +300,30 @@ function SettingsPage() {
 }
 
 function BookingModal({onClose, onSave}) {
-  const [form, setForm] = useState({customer:'', service:'Furniture assembly', date:'', time:'', address:'', phone:'', type:'Approval required', duration:'1'});
+  const [form, setForm] = useState({customer:'', service:'Furniture assembly', date:'', time:'', address:'', phone:'', type:'Approval required', duration:'1', notes:''});
+  const [photos, setPhotos] = useState([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
   const update = (key,value) => setForm(old => ({...old,[key]:value}));
   const estimatedPrice = form.duration === 'quote' ? 0 : 75 + Math.round((Number(form.duration) - 1) * 2) * 25;
-  const submit = (e) => { e.preventDefault(); onSave({...form, duration:Number(form.duration), price:estimatedPrice, date: form.date ? new Date(form.date+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}) : 'Date TBD'}); };
-  return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}><form className="modal" onSubmit={submit}><div className="modal-head"><div><div className="eyebrow">NEW APPOINTMENT</div><h2>Create a booking</h2></div><button type="button" className="icon-button" onClick={onClose}><X/></button></div><label>Customer name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Customer name"/></label><div className="form-grid"><label>Service<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name}>{s.name}</option>)}</select></label><label>Booking type<input value="Approval required" readOnly /></label></div><div className="form-grid"><label>Date<input required type="date" value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred time<select required value={form.time} onChange={e=>update('time',e.target.value)}><option value="">Choose a time</option>{Array.from({length:96},(_,i)=>{const h=Math.floor(i/4),m=(i%4)*15,v=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;return <option key={v} value={v}>{new Date(2000,0,1,h,m).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</option>;})}</select></label></div><label>Job address<input value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street, city"/></label><div className="form-grid"><label>Phone number<input value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Optional"/></label><label>Requested time<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}<option value="quote">More than 8 hours — Request a quote</option></select></label></div><div className="price-preview"><span>{form.duration === 'quote' ? 'Pricing' : 'Estimated price'}</span><strong>{form.duration === 'quote' ? 'Quote required' : `${estimatedPrice}`}</strong><small>{form.duration === 'quote' ? 'Large jobs require owner review and a custom quote before approval.' : 'First hour $75, plus $25 for each additional half-hour.'}</small></div><div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" type="submit">Save booking <ChevronRight size={16}/></button></div></form></div>;
+  const submit = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    setError('');
+    if (photos.length > 5) { setSaving(false); setError('Please choose no more than 5 photos.'); return; }
+    if (photos.some(file => file.size > 8 * 1024 * 1024)) { setSaving(false); setError('Each photo must be 8 MB or smaller.'); return; }
+    const photoPaths = [];
+    for (const file of photos) {
+      const extension = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const path = `${crypto.randomUUID()}/${crypto.randomUUID()}.${extension}`;
+      const { error: uploadError } = await supabase.storage.from('booking-photos').upload(path, file, {contentType:file.type, upsert:false});
+      if (uploadError) { setSaving(false); setError('We could not upload your photos. Please try again, or save the booking without photos.'); return; }
+      photoPaths.push(path);
+    }
+    await onSave({...form, duration:Number(form.duration), price:estimatedPrice, photoPaths, date:form.date});
+    setSaving(false);
+  };
+  return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}><form className="modal" onSubmit={submit}><div className="modal-head"><div><div className="eyebrow">NEW APPOINTMENT</div><h2>Create a booking</h2></div><button type="button" className="icon-button" onClick={onClose}><X/></button></div><label>Customer name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Customer name"/></label><div className="form-grid"><label>Service<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name}>{s.name}</option>)}</select></label><label>Booking type<input value="Approval required" readOnly /></label></div><div className="form-grid"><label>Date<input required type="date" value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred time<select required value={form.time} onChange={e=>update('time',e.target.value)}><option value="">Choose a time</option>{Array.from({length:96},(_,i)=>{const h=Math.floor(i/4),m=(i%4)*15,v=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;return <option key={v} value={v}>{new Date(2000,0,1,h,m).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</option>;})}</select></label></div><label>Job address<input value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street, city"/></label><div className="form-grid"><label>Phone number<input value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Optional"/></label><label>Requested time<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}<option value="quote">More than 8 hours — Request a quote</option></select></label></div><label>Describe the job <span className="optional">(optional, but helpful)</span><textarea rows="3" value={form.notes} onChange={e=>update('notes',e.target.value)} placeholder="Describe the work, furniture, parts, or anything I should know."/></label><label>Attach photos <span className="optional">(optional · up to 5 photos)</span><input type="file" accept="image/jpeg,image/png,image/heic,image/heif" multiple onChange={e=>setPhotos(Array.from(e.target.files || []).slice(0,5))}/><small className="customer-typical">JPG, PNG, or HEIC. Maximum 8 MB per photo. {photos.length} selected.</small></label>{error && <p className="form-error">{error}</p>}<div className="price-preview"><span>{form.duration === 'quote' ? 'Pricing' : 'Estimated price'}</span><strong>{form.duration === 'quote' ? 'Quote required' : `${estimatedPrice}`}</strong><small>{form.duration === 'quote' ? 'Large jobs require owner review and a custom quote before approval.' : 'First hour $75, plus $25 for each additional half-hour.'}</small></div><div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save booking'} <ChevronRight size={16}/></button></div></form></div>;
 }
 
 
