@@ -80,7 +80,7 @@ function App() {
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} onPage={setPage} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} onStatus={changeStatus} onNew={() => setShowForm(true)}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} onStatus={changeStatus} onNew={() => setShowForm(true)} onAdjust={applyAdjustment}/>}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
       </div>
