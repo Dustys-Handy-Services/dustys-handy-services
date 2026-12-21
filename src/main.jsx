@@ -10,10 +10,10 @@ const initialJobs = [
 ];
 
 const services = [
-  { name: 'Furniture assembly', detail: 'Beds, desks, shelving and more', mode: 'Request approval', price: 'From $65' },
-  { name: 'Grill assembly', detail: 'Gas and charcoal grill assembly', mode: 'Instant booking', price: 'From $75' },
-  { name: 'General home repairs', detail: 'Small repairs and maintenance', mode: 'Request approval', price: 'Estimate required' },
-  { name: 'Dishwasher repair', detail: 'Troubleshooting and common repairs', mode: 'Instant booking', price: 'From $85' }
+  { name: 'Furniture assembly', detail: 'Beds, desks, shelving and more', mode: 'Request approval', price: 'Starting at $75' },
+  { name: 'Grill assembly', detail: 'Gas and charcoal grill assembly', mode: 'Instant booking', price: 'Starting at $75' },
+  { name: 'TV mounting', detail: 'TV mounting and setup', mode: 'Instant booking', price: 'Starting at $100' },
+  { name: 'General handyman service', detail: 'Small repairs, maintenance and general home projects', mode: 'Request approval', price: 'Starting at $100' }
 ];
 
 function App() {
