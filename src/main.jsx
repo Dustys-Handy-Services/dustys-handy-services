@@ -111,7 +111,7 @@ function mapDatabaseBooking(row) {
     time: formatBookingTime(row.booking_time),
     address: row.address,
     duration: row.duration === 'quote' ? '' : Number(row.duration),
-    status: !row.status || row.status === 'Pending' ? 'Needs approval' : row.status,
+    status: !row.status || ['pending', 'needs approval'].includes(String(row.status).trim().toLowerCase()) ? 'Needs approval' : String(row.status).trim().toLowerCase() === 'approved' ? 'Approved' : String(row.status).trim().toLowerCase() === 'declined' ? 'Declined' : row.status,
     type: row.booking_type === 'instant' ? 'Instant booking' : 'Approval required',
     price: Number(row.final_price ?? row.estimated_price ?? 0),
     originalPrice: Number(row.estimated_price ?? 0),
