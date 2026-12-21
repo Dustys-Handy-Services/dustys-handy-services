@@ -81,20 +81,72 @@ function OwnerLogin() {
   </div></div>;
 }
 
+function formatBookingDate(value) {
+  if (!value) return 'Date TBD';
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  const today = new Date();
+  const tomorrow = new Date();
+  tomorrow.setDate(today.getDate() + 1);
+  const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  if (sameDay(date, today)) return 'Today';
+  if (sameDay(date, tomorrow)) return 'Tomorrow';
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function formatBookingTime(value) {
+  if (!value) return 'Time TBD';
+  const [hour, minute] = value.split(':').map(Number);
+  return new Date(2000, 0, 1, hour, minute).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+}
+
+function mapDatabaseBooking(row) {
+  return {
+    id: row.id,
+    customer: row.customer,
+    phone: row.phone,
+    email: row.email,
+    service: row.service,
+    date: formatBookingDate(row.booking_date),
+    time: formatBookingTime(row.booking_time),
+    address: row.address,
+    duration: row.duration === 'quote' ? '' : Number(row.duration),
+    status: row.status || 'Needs approval',
+    type: row.booking_type === 'instant' ? 'Instant booking' : 'Approval required',
+    price: Number(row.final_price ?? row.estimated_price ?? 0),
+    originalPrice: Number(row.estimated_price ?? 0),
+    notes: row.notes
+  };
+}
+
 function App({ onSignOut }) {
   const [page, setPage] = useState('Dashboard');
-  const [jobs, setJobs] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('dustys-jobs')) || initialJobs; }
-    catch { return initialJobs; }
-  });
+  const [jobs, setJobs] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [notice, setNotice] = useState('');
+  const [loadingBookings, setLoadingBookings] = useState(true);
 
-  const saveJobs = (next) => {
-    setJobs(next);
-    localStorage.setItem('dustys-jobs', JSON.stringify(next));
-  };
+  useEffect(() => {
+    let active = true;
+    const loadBookings = async () => {
+      const { data, error } = await supabase
+        .from('bookings')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (!active) return;
+      if (error) {
+        setNotice('We could not load bookings. Please refresh and try again.');
+      } else {
+        setJobs((data || []).map(mapDatabaseBooking));
+      }
+      setLoadingBookings(false);
+    };
+    loadBookings();
+    return () => { active = false; };
+  }, []);
+
+  const saveJobs = (next) => setJobs(next);
   const pending = jobs.filter(j => j.status === 'Needs approval').length;
   const today = jobs.filter(j => j.date === 'Today').length;
 
@@ -105,8 +157,13 @@ function App({ onSignOut }) {
     { name: 'Settings', icon: Settings }
   ];
 
-  function changeStatus(id, status) {
-    saveJobs(jobs.map(j => j.id === id ? { ...j, status } : j));
+  async function changeStatus(id, status) {
+    const { error } = await supabase.from('bookings').update({ status }).eq('id', id);
+    if (error) {
+      setNotice('We could not update that booking. Please try again.');
+      return;
+    }
+    setJobs(current => current.map(j => j.id === id ? { ...j, status } : j));
     setNotice(status === 'Approved' ? 'Booking approved.' : 'Booking declined.');
     setTimeout(() => setNotice(''), 2600);
   }
@@ -144,8 +201,8 @@ function App({ onSignOut }) {
       <header className="topbar"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Menu"><Menu/></button><div className="crumb">Workspace <ChevronRight size={14}/> <strong>{page}</strong></div><div className="top-actions"><a className="customer-preview-link" href="?book">Customer page</a><span className="today-label">OWNER VIEW</span><button className="primary small" onClick={() => setShowForm(true)}><Plus size={16}/> New booking</button></div></header>
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
-        {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} onPage={setPage} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} onStatus={changeStatus} onNew={() => setShowForm(true)} onAdjust={applyAdjustment}/>}
+        {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} onStatus={changeStatus} onNew={() => setShowForm(true)} onAdjust={applyAdjustment}/>}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
       </div>
@@ -158,7 +215,7 @@ function PageHeading({eyebrow, title, desc, action}) {
   return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{desc}</p></div>{action}</div>;
 }
 
-function Dashboard({ jobs, pending, today, onPage, onNew, onStatus, onAdjust }) {
+function Dashboard({ jobs, pending, today, loading, onPage, onNew, onStatus, onAdjust }) {
   const upcoming = jobs.slice(0, 4);
   return <>
     <PageHeading eyebrow="YOUR BUSINESS AT A GLANCE" title="Good to see you." desc="Here's what's happening with Dusty's Handy Services." action={<button className="primary" onClick={onNew}><Plus size={17}/> Add booking</button>}/>
@@ -170,10 +227,9 @@ function Dashboard({ jobs, pending, today, onPage, onNew, onStatus, onAdjust }) 
       <Stat icon={CircleDollarSign} label="Revenue tracking" value="Coming soon" note="We'll add job totals"/>
     </div>
     <div className="section-head"><div><h2>Upcoming bookings</h2><p>Your next scheduled work</p></div><button className="text-button" onClick={() => onPage('Bookings')}>View all <ArrowUpRight size={15}/></button></div>
-    <div className="job-list">{upcoming.length ? upcoming.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust}/>) : <Empty/>}</div>
+    <div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : upcoming.length ? upcoming.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust}/>) : <Empty/>}</div>
     <div className="bottom-grid"><div className="panel quick-panel"><div className="panel-title"><div><h3>Quick actions</h3><p>Common things you'll do</p></div></div><button className="quick-action" onClick={onNew}><span className="quick-icon"><Plus/></span><span><b>Create a booking</b><small>Add a customer appointment</small></span><ChevronRight/></button><button className="quick-action" onClick={() => onPage('Services')}><span className="quick-icon"><Wrench/></span><span><b>Manage services</b><small>Set what customers can book</small></span><ChevronRight/></button></div>
       <div className="panel hours-panel"><div className="panel-title"><div><h3>Working hours</h3><p>Your current weekly availability</p></div><Clock3 size={18}/></div><div className="hours-row"><span>Mon, Tue, Thu, Fri</span><b>9–2 · 5–10</b></div><div className="hours-row"><span>Wednesday</span><b>10–2 · 5–10</b></div><div className="hours-row"><span>Saturday & Sunday</span><b>Flexible</b></div><small className="muted">Calendar sync will be configured in a later step.</small></div></div>
-    <div className="demo-note">Preview data: the sample bookings are placeholders. They are not real customer appointments.</div>
   </>;
 }
 
@@ -195,10 +251,10 @@ function JobRow({job, onStatus, onAdjust}) {
   return <div className="job-row-wrap"><div className="job-row"><div className="date-tile"><CalendarDays size={17}/><span>{job.date}</span></div><div className="job-main"><strong>{job.service}</strong><span>{job.customer} · {job.time}{job.duration ? ` · ${job.duration} hr` : ''}</span><small><MapPin size={12}/>{job.address}</small></div><div className="job-price">{job.price ? `$ ${job.price}` : 'Estimate'}{adjusted > 0 && <small className="adjusted-label">Final price</small>}</div><div className={pending ? 'status pending' : 'status approved'}>{job.status}</div>{pending && <div className="job-actions"><button className="approve" onClick={() => onStatus(job.id, 'Approved')} title="Approve"><Check size={16}/></button><button className="decline" onClick={() => onStatus(job.id, 'Declined')} title="Decline"><X size={16}/></button></div>}</div>{job.status === 'Approved' && originalPrice > 0 && <div className="adjustment-area">{adjusted > 0 && <div className="adjustment-summary">Original: ${originalPrice} · Adjustment: -${adjusted} · Final: ${job.price}{job.adjustmentReason ? ` · ${job.adjustmentReason}` : ''}</div>}<button className="adjust-link" onClick={() => setEditing(!editing)}>{adjusted > 0 ? 'Edit price adjustment' : 'Adjust final price / refund'}</button>{editing && <form className="adjust-form" onSubmit={submitAdjustment}><label>Adjustment amount<select value={amount} onChange={e=>setAmount(e.target.value)}><option value="25">30 minutes — $25</option><option value="50">1 hour — $50</option><option value="75">1.5 hours — $75</option><option value="custom">Custom amount</option></select></label>{amount === 'custom' && <label>Custom amount ($)<input type="number" min="0" max={originalPrice} step="0.01" value={customAmount} onChange={e=>setCustomAmount(e.target.value)} required/></label>}<label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} required/></label><div className="adjust-preview">Original ${originalPrice} − adjustment ${Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))} = final ${originalPrice-Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))}</div><div className="adjust-actions"><button type="button" className="secondary" onClick={()=>setEditing(false)}>Cancel</button><button type="submit" className="primary">Save adjustment</button></div><small>Records a price adjustment only. A real card refund requires payment processing to be connected.</small></form>}</div>}</div>;
 }
 
-function Bookings({jobs, onStatus, onNew, onAdjust}) {
+function Bookings({jobs, loading, onStatus, onNew, onAdjust}) {
   const [filter, setFilter] = useState('All');
   const filtered = jobs.filter(j => filter === 'All' || j.status === filter);
-  return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{['All','Needs approval','Approved','Declined'].map(f => <button key={f} className={filter === f ? 'filter active' : 'filter'} onClick={() => setFilter(f)}>{f}</button>)}</div><div className="job-list">{filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust}/>) : <Empty/>}</div><div className="demo-note">Sample bookings are placeholders for preview only.</div></>;
+  return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{['All','Needs approval','Approved','Declined'].map(f => <button key={f} className={filter === f ? 'filter active' : 'filter'} onClick={() => setFilter(f)}>{f}</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust}/>) : <Empty/>}</div></>;
 }
 
 function Empty() { return <div className="empty"><CalendarDays size={24}/><strong>No bookings here yet</strong><span>New appointments will show up here.</span></div>; }
