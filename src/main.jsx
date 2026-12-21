@@ -17,7 +17,71 @@ const services = [
   { name: 'General handyman service', detail: 'Small repairs, maintenance and general home projects', typical: 'Time depends on the task and what needs to be done.', mode: 'Request approval', price: 'Starting at $75 · first hour, then $25 per half-hour' }
 ];
 
-function App() {
+
+function AuthGate() {
+  const [session, setSession] = useState(null);
+  const [checking, setChecking] = useState(true);
+
+  useEffect(() => {
+    let mounted = true;
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!mounted) return;
+      if (!error) setSession(data.session);
+      setChecking(false);
+    });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      setChecking(false);
+    });
+    return () => { mounted = false; subscription.unsubscribe(); };
+  }, []);
+
+  if (checking) return <div className="recovery-page"><div className="recovery-card">Loading your owner account…</div></div>;
+  if (!session) return <OwnerLogin />;
+  return <App onSignOut={() => supabase.auth.signOut()} />;
+}
+
+function OwnerLogin() {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [forgot, setForgot] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setBusy(true); setError(''); setMessage('');
+    if (forgot) {
+      const redirectTo = window.location.origin + window.location.pathname;
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo });
+      setBusy(false);
+      if (resetError) setError(resetError.message);
+      else setMessage('If an account exists for that email, a password-reset link has been sent. Check your inbox and spam folder.');
+      return;
+    }
+    const { error: signInError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    setBusy(false);
+    if (signInError) setError(signInError.message);
+  };
+
+  return <div className="recovery-page"><div className="recovery-card">
+    <div className="recovery-brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div>
+    <div className="eyebrow">OWNER ACCESS</div>
+    <h1>{forgot ? 'Reset your password' : 'Welcome back'}</h1>
+    <p>{forgot ? 'Enter the email address for your owner account. We’ll send you a secure reset link.' : 'Sign in to manage your bookings and business schedule.'}</p>
+    <form onSubmit={submit}>
+      <label>Email address<input type="email" autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></label>
+      {!forgot && <label>Password<input type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password"/></label>}
+      {error && <div className="recovery-error" role="alert">{error}</div>}
+      {message && <div className="auth-success" role="status">{message}</div>}
+      <button className="primary recovery-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : forgot ? 'Send reset link' : 'Sign in'}</button>
+    </form>
+    <button className="auth-text-button" type="button" onClick={() => {setForgot(!forgot);setError('');setMessage('');}}>{forgot ? 'Back to sign in' : 'Forgot password?'}</button>
+  </div></div>;
+}
+
+function App({ onSignOut }) {
   const [page, setPage] = useState('Dashboard');
   const [jobs, setJobs] = useState(() => {
     try { return JSON.parse(localStorage.getItem('dustys-jobs')) || initialJobs; }
@@ -73,7 +137,7 @@ function App() {
       <div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div>
       <div className="side-label">WORKSPACE</div>
       <nav>{nav.map(item => <button key={item.name} className={page === item.name ? 'nav-item active' : 'nav-item'} onClick={() => { setPage(item.name); setMenuOpen(false); }}><item.icon size={18}/>{item.name}{item.name === 'Bookings' && pending > 0 && <b className="nav-count">{pending}</b>}</button>)}</nav>
-      <div className="sidebar-bottom"><div className="profile"><div className="avatar">D</div><div><strong>Business owner</strong><span>Dusty's Handy Services</span></div></div><div className="side-foot">Your business, organized.</div></div>
+      <div className="sidebar-bottom"><div className="profile"><div className="avatar">D</div><div><strong>Business owner</strong><span>Dusty's Handy Services</span></div></div><div className="side-foot">Your business, organized.</div><button className="logout-button" onClick={onSignOut}>Sign out</button></div>
     </aside>
     {menuOpen && <button className="scrim" onClick={() => setMenuOpen(false)} aria-label="Close menu"/>}
     <main className="main">
@@ -291,4 +355,4 @@ function PasswordRecovery() {
 }
 
 const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
-createRoot(document.getElementById('root')).render(isRecoveryLink ? <PasswordRecovery/> : window.location.search.includes('book') ? <CustomerBooking/> : <App/>);
+createRoot(document.getElementById('root')).render(isRecoveryLink ? <PasswordRecovery/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
