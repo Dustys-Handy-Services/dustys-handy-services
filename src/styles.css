@@ -28,3 +28,29 @@
 .proposal-review p{max-width:none;margin:7px 0;font-size:12px;color:#58675d;line-height:1.55}
 .customer-success .modal-actions{justify-content:center;flex-wrap:wrap}
 @media(max-width:600px){.job-actions{flex-wrap:wrap}.job-actions .adjust-link{font-size:9px;padding:6px 7px}.proposal-review{padding:12px}}
+
+/* Clickable dashboard cards and booking detail view */
+.stat-card-clickable{width:100%;text-align:left;cursor:pointer;font:inherit;color:inherit;position:relative;transition:transform .15s ease,box-shadow .15s ease}
+.stat-card-clickable:hover{transform:translateY(-2px);box-shadow:0 8px 22px rgba(24,45,34,.09)}
+.stat-open-hint{display:flex;align-items:center;gap:4px;margin-top:9px;font-size:11px;color:#64756b;font-weight:600}
+.needs-attention{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:15px 18px;margin:18px 0;background:#fff;border:1px solid #e5ebe6;border-radius:14px}
+.needs-attention>div{display:flex;flex-direction:column;gap:3px;flex:1;min-width:170px}
+.needs-attention>div strong{font-size:14px}
+.needs-attention>div span{font-size:12px;color:#718078}
+.booking-details{max-width:100%}
+.back-to-bookings{margin:0 0 12px}
+.details-status-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 18px}
+.details-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.details-panel{padding:18px;min-width:0}
+.details-panel h3,.details-actions h3{margin:0 0 14px;font-size:15px}
+.details-panel>p{display:flex;justify-content:space-between;gap:12px;padding:9px 0;margin:0;border-bottom:1px solid #edf0ed;font-size:13px}
+.details-panel>p b{color:#66746b;font-weight:600;flex:0 0 42%}
+.details-panel>p span{text-align:right;overflow-wrap:anywhere}
+.details-wide{grid-column:1/-1}
+.details-panel .details-notes{display:block;white-space:pre-wrap;line-height:1.55;color:#44534a}
+.details-contact-actions,.details-photos,.details-action-buttons{display:flex;gap:9px;flex-wrap:wrap;margin-top:14px}
+.details-contact-actions a,.details-photos a{display:inline-flex;align-items:center;gap:6px;text-decoration:none}
+.details-photos a{font-size:13px}
+.details-actions{margin-top:18px;padding:18px;background:#fff;border:1px solid #e5ebe6;border-radius:14px}
+.details-action-buttons{margin-top:0}
+@media(max-width:640px){.details-grid{grid-template-columns:1fr}.details-wide{grid-column:auto}.needs-attention{align-items:flex-start}.needs-attention .text-button{font-size:12px}.details-panel>p{align-items:flex-start}.details-panel>p b{flex-basis:38%}}
