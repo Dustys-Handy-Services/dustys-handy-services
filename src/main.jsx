@@ -4,9 +4,9 @@ import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, Map
 import './styles.css';
 
 const initialJobs = [
-  { id: 1, customer: 'Sample customer', service: 'Dishwasher repair', date: 'Today', time: '10:00 AM', address: 'Festus, MO', status: 'Approved', type: 'Instant booking', price: 95 },
+  { id: 1, customer: 'Sample customer', service: 'TV mounting', date: 'Today', time: '10:00 AM', address: 'Festus, MO', status: 'Approved', type: 'Instant booking', price: 95 },
   { id: 2, customer: 'Sample customer', service: 'Furniture assembly', date: 'Today', time: '1:00 PM', address: 'Arnold, MO', status: 'Needs approval', type: 'Approval required', price: 140 },
-  { id: 3, customer: 'Sample customer', service: 'General home repair', date: 'Tomorrow', time: '9:30 AM', address: 'Herculaneum, MO', status: 'Needs approval', type: 'Approval required', price: 0 }
+  { id: 3, customer: 'Sample customer', service: 'General handyman service', date: 'Tomorrow', time: '9:30 AM', address: 'Herculaneum, MO', status: 'Needs approval', type: 'Approval required', price: 0 }
 ];
 
 const services = [
