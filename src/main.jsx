@@ -135,6 +135,8 @@ function App({ onSignOut }) {
   const [proposalJob, setProposalJob] = useState(null);
   const [selectedBookingId, setSelectedBookingId] = useState(null);
   const [bookingFilter, setBookingFilter] = useState('All');
+  const [expenses, setExpenses] = useState([]);
+  const [loadingExpenses, setLoadingExpenses] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -172,6 +174,40 @@ function App({ onSignOut }) {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    async function loadExpenses() {
+      const { data, error } = await supabase.from('business_expenses').select('*').order('expense_date', { ascending: false }).order('created_at', { ascending: false });
+      if (!active) return;
+      if (error) setNotice('We could not load expenses. Please refresh and try again.');
+      else setExpenses(data || []);
+      setLoadingExpenses(false);
+    }
+    loadExpenses();
+    return () => { active = false; };
+  }, []);
+
+  async function saveExpense(expense) {
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) { setNotice('Please sign in again before saving an expense.'); return false; }
+    const payload = { owner_id: user.id, booking_id: expense.booking_id || null, amount: Number(expense.amount), expense_date: expense.expense_date, category: expense.category, description: expense.description.trim() || null };
+    const { data, error } = await supabase.from('business_expenses').insert(payload).select().single();
+    if (error) { setNotice('We could not save that expense. Please try again.'); return false; }
+    setExpenses(current => [data, ...current]);
+    setNotice('Expense saved.');
+    setTimeout(() => setNotice(''), 2600);
+    return true;
+  }
+
+  async function deleteExpense(id) {
+    if (!window.confirm('Delete this expense?')) return;
+    const { error } = await supabase.from('business_expenses').delete().eq('id', id);
+    if (error) { setNotice('We could not delete that expense. Please try again.'); return; }
+    setExpenses(current => current.filter(item => item.id !== id));
+    setNotice('Expense deleted.');
+    setTimeout(() => setNotice(''), 2600);
+  }
+
   const saveJobs = (next) => setJobs(next);
   const pending = jobs.filter(j => j.status === 'Needs approval').length;
   const today = jobs.filter(j => j.date === 'Today').length;
@@ -182,6 +218,7 @@ function App({ onSignOut }) {
     { name: 'Calendar', icon: CalendarCheck },
     { name: 'Payments', icon: CircleDollarSign },
     { name: 'Mileage', icon: Route },
+    { name: 'Expenses', icon: CircleDollarSign },
     { name: 'Services', icon: Wrench },
     { name: 'Settings', icon: Settings }
   ];
@@ -337,6 +374,7 @@ function App({ onSignOut }) {
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
       </div>
@@ -344,6 +382,55 @@ function App({ onSignOut }) {
     {showForm && <BookingModal onClose={() => setShowForm(false)} onSave={addBooking}/>}
     {proposalJob && <ProposalModal job={proposalJob} onClose={() => setProposalJob(null)} onSend={details => createProposal(proposalJob, details)}/>}
   </div>;
+}
+
+function ExpensesPage({ expenses, jobs, loading, onSave, onDelete }) {
+  const [amount, setAmount] = useState('');
+  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
+  const [category, setCategory] = useState('Materials');
+  const [description, setDescription] = useState('');
+  const [bookingId, setBookingId] = useState('');
+  const [saving, setSaving] = useState(false);
+  const now = new Date();
+  const thisMonth = expenses.filter(item => { const d = new Date(item.expense_date + 'T00:00:00'); return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth(); }).reduce((sum,item) => sum + Number(item.amount || 0), 0);
+  const thisYear = expenses.filter(item => new Date(item.expense_date + 'T00:00:00').getFullYear() === now.getFullYear()).reduce((sum,item) => sum + Number(item.amount || 0), 0);
+  const allTime = expenses.reduce((sum,item) => sum + Number(item.amount || 0), 0);
+  const submit = async event => {
+    event.preventDefault();
+    if (!Number(amount) || Number(amount) <= 0 || !date) return;
+    setSaving(true);
+    const ok = await onSave({ amount, expense_date: date, category, description, booking_id: bookingId });
+    setSaving(false);
+    if (ok) { setAmount(''); setDescription(''); setBookingId(''); setDate(new Date().toISOString().slice(0,10)); setCategory('Materials'); }
+  };
+  return <>
+    <PageHeading eyebrow="BUSINESS COSTS" title="Expenses" desc="Record job-related purchases and general business expenses."/>
+    <div className="payment-summary-grid">
+      <div className="payment-summary-card"><span>This month</span><strong>${thisMonth.toFixed(2)}</strong><small>Expenses this month</small></div>
+      <div className="payment-summary-card"><span>This year</span><strong>${thisYear.toFixed(2)}</strong><small>Expenses in {now.getFullYear()}</small></div>
+      <div className="payment-summary-card"><span>All-time total</span><strong>${allTime.toFixed(2)}</strong><small>All recorded expenses</small></div>
+    </div>
+    <form className="panel expense-form" onSubmit={submit}>
+      <div className="panel-title"><div><h3>Add an expense</h3><p>Link it to a job or leave it as a general business expense.</p></div></div>
+      <div className="form-grid">
+        <label>Amount ($)<input type="number" min="0.01" step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Example: 42.50"/></label>
+        <label>Date<input type="date" required value={date} onChange={e=>setDate(e.target.value)}/></label>
+        <label>Category<select value={category} onChange={e=>setCategory(e.target.value)}>{['Materials','Tools','Supplies','Fuel','Vehicle','Equipment','Other'].map(value=><option key={value}>{value}</option>)}</select></label>
+        <label>Related job (optional)<select value={bookingId} onChange={e=>setBookingId(e.target.value)}><option value="">General business expense</option>{jobs.map(job=><option key={job.id} value={job.id}>{job.customer} — {job.service}</option>)}</select></label>
+      </div>
+      <label>Description (optional)<input value={description} onChange={e=>setDescription(e.target.value)} placeholder="What was this purchase for?"/></label>
+      <button className="primary" type="submit" disabled={saving}>{saving ? 'Saving…' : <><Plus size={16}/> Save expense</>}</button>
+    </form>
+    <div className="section-head"><div><h2>Expense history</h2><p>All purchases, including general business costs.</p></div><span>{expenses.length} entries</span></div>
+    {loading ? <div className="empty">Loading expenses…</div> : expenses.length ? <div className="payment-list">{expenses.map(item => {
+      const job = jobs.find(entry => entry.id === item.booking_id);
+      return <div className="payment-row expense-row" key={item.id}>
+        <span className="payment-row-main"><strong>{item.category}</strong><small>{item.expense_date} · {job ? job.customer + ' — ' + job.service : 'General business expense'}</small>{item.description && <small>{item.description}</small>}</span>
+        <span className="payment-row-balance"><strong>${Number(item.amount).toFixed(2)}</strong></span>
+        <button className="text-button" type="button" onClick={()=>onDelete(item.id)}>Delete</button>
+      </div>;
+    })}</div> : <div className="empty"><strong>No expenses recorded yet</strong><span>Add your first purchase above.</span></div>}
+  </>;
 }
 
 function PageHeading({eyebrow, title, desc, action}) {
