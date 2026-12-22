@@ -145,6 +145,8 @@ function App({ onSignOut }) {
   const [bookingFilter, setBookingFilter] = useState('All');
   const [expenses, setExpenses] = useState([]);
   const [loadingExpenses, setLoadingExpenses] = useState(true);
+  const [tips, setTips] = useState([]);
+  const [loadingTips, setLoadingTips] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -179,6 +181,19 @@ function App({ onSignOut }) {
       setLoadingBookings(false);
     };
     loadBookings();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function loadTips() {
+      const { data, error } = await supabase.from('business_tips').select('*').order('tip_date', { ascending: false }).order('created_at', { ascending: false });
+      if (!active) return;
+      if (error) setNotice('We could not load tips. Please refresh and try again.');
+      else setTips(data || []);
+      setLoadingTips(false);
+    }
+    loadTips();
     return () => { active = false; };
   }, []);
 
@@ -233,6 +248,32 @@ function App({ onSignOut }) {
     return true;
   }
 
+  async function saveTip(tip) {
+    const job = jobs.find(item => item.id === tip.booking_id);
+    const amount = Number(tip.amount);
+    if (!job || !Number.isFinite(amount) || amount <= 0) { setNotice('Enter a tip amount greater than zero.'); return false; }
+    if (tip.tip_type === 'Retained refund' && amount > Number(job.price || 0)) { setNotice('A retained refund cannot be more than the current job total.'); return false; }
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) { setNotice('Please sign in again before saving a tip.'); return false; }
+    const payload = { owner_id: user.id, booking_id: job.id, amount, tip_method: tip.tip_method, tip_type: tip.tip_type, tip_date: tip.tip_date };
+    const { data, error } = await supabase.from('business_tips').insert(payload).select().single();
+    if (error) { setNotice('We could not save that tip. Please try again.'); return false; }
+    if (tip.tip_type === 'Retained refund') {
+      const newPrice = Math.max(0, Number(job.price || 0) - amount);
+      const { error: bookingError } = await supabase.from('bookings').update({ final_price: newPrice }).eq('id', job.id);
+      if (bookingError) {
+        await supabase.from('business_tips').delete().eq('id', data.id);
+        setNotice('The tip was not saved because we could not adjust the job total. Please try again.');
+        return false;
+      }
+      setJobs(current => current.map(item => item.id === job.id ? { ...item, price: newPrice } : item));
+    }
+    setTips(current => [data, ...current].sort((a,b) => String(b.tip_date).localeCompare(String(a.tip_date))));
+    setNotice(tip.tip_type === 'Retained refund' ? 'Retained refund saved as a tip and job total adjusted.' : 'Tip saved.');
+    setTimeout(() => setNotice(''), 3200);
+    return true;
+  }
+
   async function deleteExpense(id) {
     if (!window.confirm('Delete this expense?')) return;
     const expense = expenses.find(item => item.id === id);
@@ -255,6 +296,7 @@ function App({ onSignOut }) {
     { name: 'Payments', icon: CircleDollarSign },
     { name: 'Mileage', icon: Route },
     { name: 'Expenses', icon: CircleDollarSign },
+    { name: 'Tips', icon: CircleDollarSign },
     { name: 'Services', icon: Wrench },
     { name: 'Settings', icon: Settings }
   ];
@@ -406,11 +448,12 @@ function App({ onSignOut }) {
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
+        {page === 'Tips' && <TipsPage tips={tips} jobs={jobs} loading={loadingTips} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
       </div>
@@ -616,7 +659,7 @@ function CalendarPage({ jobs, loading, onView }) {
   </div>;
 }
 
-function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onMileage, onSaveExpense, expenses, onComplete, onNew, onAdjust, onPropose}) {
+function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], onSaveTip, onComplete, onNew, onAdjust, onPropose}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
   const filters = [
@@ -633,7 +676,7 @@ function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBook
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = jobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} onComplete={onComplete} onPropose={onPropose}/>;
+  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose}/>;
   return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
 
@@ -666,7 +709,7 @@ function PaymentsPage({ jobs, loading, onView }) {
     </div> : <Empty/>}
   </>;
 }
-function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], onComplete, onPropose}) {
+function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], onSaveTip, onComplete, onPropose}) {
   const [showCompletionMessage, setShowCompletionMessage] = useState(false);
   const [mileageInput, setMileageInput] = useState(String(job.businessMiles || 0));
   const [savingMileage, setSavingMileage] = useState(false);
@@ -679,6 +722,11 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
   const [expenseDescription, setExpenseDescription] = useState('');
   const [expenseReceipt, setExpenseReceipt] = useState(null);
   const [savingExpense, setSavingExpense] = useState(false);
+  const [tipAmount, setTipAmount] = useState('');
+  const [tipDate, setTipDate] = useState(new Date().toLocaleDateString('en-CA'));
+  const [tipMethod, setTipMethod] = useState('Cash');
+  const [tipType, setTipType] = useState('Additional tip');
+  const [savingTip, setSavingTip] = useState(false);
   const [completionMessage, setCompletionMessage] = useState("Hi " + job.customer + ", thanks for choosing Dusty's Handy Services! Your " + job.service + " has been completed. Final total: $" + Number(job.price || 0).toFixed(2) + ". We appreciate your business and hope to help you again!");
   const pending = job.status === 'Needs approval';
   const awaiting = job.status === 'Awaiting customer approval';
@@ -705,6 +753,16 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
     if (saved) { setExpenseAmount(''); setExpenseDescription(''); setExpenseReceipt(null); const input = document.getElementById('job-expense-receipt'); if (input) input.value = ''; }
   };
   const jobExpenses = expenses.filter(item => item.booking_id === job.id).sort((a, b) => String(b.expense_date).localeCompare(String(a.expense_date)));
+  const jobTips = tips.filter(item => item.booking_id === job.id).sort((a, b) => String(b.tip_date).localeCompare(String(a.tip_date)));
+  const jobTipTotal = jobTips.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const saveJobTip = async event => {
+    event.preventDefault();
+    if (!Number(tipAmount) || Number(tipAmount) <= 0 || !tipDate) return;
+    setSavingTip(true);
+    const saved = await onSaveTip({ booking_id: job.id, amount: tipAmount, tip_date: tipDate, tip_method: tipMethod, tip_type: tipType });
+    setSavingTip(false);
+    if (saved) { setTipAmount(''); setTipMethod('Cash'); setTipType('Additional tip'); }
+  };
   const sendPaymentReceipt = () => {
     if (!job.phone) return;
     const paid = Math.min(Number(job.price || 0), Math.max(0, Number(paidInput) || 0));
@@ -738,6 +796,18 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
         </form>
         <small className="payment-help">This expense will automatically be linked to {job.customer}'s {job.service} job and included in your Expenses totals.</small>
       </section>
+      <section className="panel details-panel"><h3>Tip tracking</h3>
+        <p><b>Tips recorded</b><strong>${jobTipTotal.toFixed(2)}</strong></p>
+        {jobTips.length > 0 && <div className="job-expense-history">{jobTips.map(item => <p key={item.id}><span>{item.tip_type} · {item.tip_method} · {item.tip_date}</span><strong>${Number(item.amount).toFixed(2)}</strong></p>)}</div>}
+        <form onSubmit={saveJobTip}>
+          <label className="payment-input-label">Tip amount ($)<input type="number" min="0.01" step="0.01" required value={tipAmount} onChange={event => setTipAmount(event.target.value)} placeholder="Example: 25.00"/></label>
+          <label className="payment-input-label">Tip type<select value={tipType} onChange={event => setTipType(event.target.value)}><option>Additional tip</option><option>Retained refund</option></select></label>
+          <label className="payment-input-label">How was it received?<select value={tipMethod} onChange={event => setTipMethod(event.target.value)}>{['Cash','Card','Other'].map(value => <option key={value}>{value}</option>)}</select></label>
+          <label className="payment-input-label">Date<input type="date" required value={tipDate} onChange={event => setTipDate(event.target.value)}/></label>
+          <button className="primary payment-save" type="submit" disabled={savingTip}>{savingTip ? 'Saving…' : 'Save tip'}</button>
+        </form>
+        <small className="payment-help">Tips are kept separate from service income. A retained refund also reduces this job’s service total. This is internal bookkeeping only; no customer message is sent.</small>
+      </section>
       <section className="panel details-panel"><h3>Payment tracking</h3>
         <p><b>Payment status</b><span className={"payment-status " + paymentLabel.toLowerCase().replace(" ", "-")}>{paymentLabel}</span></p>
         <p><b>Job total</b><span>${Number(job.price || 0).toFixed(2)}</span></p>
@@ -756,6 +826,30 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
 
 function Empty() { return <div className="empty"><CalendarDays size={24}/><strong>No bookings here yet</strong><span>New appointments will show up here.</span></div>; }
 
+
+
+function TipsPage({ tips, jobs, loading, onView }) {
+  const now = new Date();
+  const currentMonth = tips.filter(item => { const d = new Date(item.tip_date + 'T00:00:00'); return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth(); }).reduce((sum,item) => sum + Number(item.amount || 0), 0);
+  const currentYear = tips.filter(item => new Date(item.tip_date + 'T00:00:00').getFullYear() === now.getFullYear()).reduce((sum,item) => sum + Number(item.amount || 0), 0);
+  const allTime = tips.reduce((sum,item) => sum + Number(item.amount || 0), 0);
+  return <>
+    <PageHeading eyebrow="BUSINESS INCOME · SEPARATE TRACKING" title="Tips" desc="Track additional tips and retained refunds separately from service income."/>
+    <div className="payment-summary-grid">
+      <div className="payment-summary-card"><span>This month</span><strong>${currentMonth.toFixed(2)}</strong><small>Tips recorded this month</small></div>
+      <div className="payment-summary-card"><span>This year</span><strong>${currentYear.toFixed(2)}</strong><small>Tips recorded in {now.getFullYear()}</small></div>
+      <div className="payment-summary-card"><span>All-time total</span><strong>${allTime.toFixed(2)}</strong><small>All recorded tips</small></div>
+    </div>
+    <div className="section-head"><div><h2>Tip history</h2><p>Tap an entry to open its job details.</p></div><span>{tips.length} {tips.length === 1 ? 'tip' : 'tips'}</span></div>
+    {loading ? <div className="empty">Loading tips…</div> : tips.length ? <div className="payment-list">
+      {tips.map(item => { const job = jobs.find(entry => entry.id === item.booking_id); return <button type="button" className="payment-row" key={item.id} onClick={() => job && onView(job.id)} disabled={!job}>
+        <span className="payment-row-main"><strong>{job?.customer || 'Booking'}</strong><small>{job?.service || 'Job'} · {item.tip_date}</small></span>
+        <span className="payment-row-balance"><strong>${Number(item.amount).toFixed(2)}</strong><small>{item.tip_type} · {item.tip_method}</small></span>
+        <span className="calendar-open">Details ›</span>
+      </button>; })}
+    </div> : <div className="empty"><CircleDollarSign size={24}/><strong>No tips recorded yet</strong><span>Open a booking and add a tip to see it here.</span></div>}
+  </>;
+}
 
 function MileagePage({ jobs, loading, onView }) {
   const entries = jobs.filter(job => Number(job.businessMiles || 0) > 0).sort((a, b) => String(b.rawDate || '').localeCompare(String(a.rawDate || '')));
