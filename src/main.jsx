@@ -730,7 +730,7 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
   const [completionMessage, setCompletionMessage] = useState("Hi " + job.customer + ", thanks for choosing Dusty's Handy Services! Your " + job.service + " has been completed. Final total: $" + Number(job.price || 0).toFixed(2) + ". We appreciate your business and hope to help you again!");
   const pending = job.status === 'Needs approval';
   const awaiting = job.status === 'Awaiting customer approval';
-  const amountPaid = Number(job.amountPaid || 0);
+  const amountPaid = Math.min(Number(job.price || 0), Math.max(0, Number(job.amountPaid || 0)));
   const remaining = Math.max(0, Number(job.price || 0) - amountPaid);
   const paymentLabel = amountPaid <= 0 ? 'Unpaid' : remaining <= 0 ? 'Paid' : 'Partially paid';
   const saveMileage = async () => {
