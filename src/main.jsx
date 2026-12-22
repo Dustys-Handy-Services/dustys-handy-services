@@ -306,6 +306,7 @@ function App({ onSignOut }) {
 
   const nav = [
     { name: 'Dashboard', icon: LayoutDashboard },
+    { name: 'Business Overview', icon: CircleDollarSign },
     { name: 'Bookings', icon: CalendarDays },
     { name: 'Calendar', icon: CalendarCheck },
     { name: 'Payments', icon: CircleDollarSign },
@@ -477,6 +478,7 @@ function App({ onSignOut }) {
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses}/>}
         {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -490,6 +492,52 @@ function App({ onSignOut }) {
     {showForm && <BookingModal onClose={() => setShowForm(false)} onSave={addBooking}/>}
     {proposalJob && <ProposalModal job={proposalJob} onClose={() => setProposalJob(null)} onSend={details => createProposal(proposalJob, details)}/>}
   </div>;
+}
+
+function BusinessOverview({ jobs, payments, tips, expenses, loading }) {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const isInPeriod = (value, period) => {
+    if (!value) return false;
+    const date = new Date(value + 'T00:00:00');
+    return period === 'all' || (date.getFullYear() === year && (period === 'year' || date.getMonth() === month));
+  };
+  const total = (items, field, period, includeUndated) => items.filter(item => period === 'all' ? (includeUndated || Boolean(item[field])) : isInPeriod(item[field], period)).reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const earned = period => jobs.filter(job => job.status === 'Completed' && (period === 'all' || isInPeriod(job.rawDate, period))).reduce((sum, job) => sum + Number(job.price || 0), 0);
+  const received = period => total(payments, 'payment_date', period, period === 'all');
+  const tipIncome = period => total(tips, 'tip_date', period, false);
+  const costs = period => total(expenses, 'expense_date', period, false);
+  const money = value => '$' + Number(value || 0).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
+  const outstanding = jobs.filter(job => ['Approved','Completed'].includes(job.status)).reduce((sum, job) => sum + paymentAmounts(job).remaining, 0);
+  const yearJobs = jobs.filter(job => job.rawDate && new Date(job.rawDate + 'T00:00:00').getFullYear() === year);
+  const miles = yearJobs.reduce((sum, job) => sum + Number(job.businessMiles || 0), 0);
+  const mileageEstimate = yearJobs.reduce((sum, job) => sum + Number(job.businessMiles || 0) * (job.rawDate < year + '-07-01' ? 0.725 : 0.76), 0);
+  const periods = [{label:'This month',key:'month'},{label:String(year),key:'year'},{label:'All time',key:'all'}];
+  return <>
+    <PageHeading eyebrow="BUSINESS FINANCIALS" title="Business Overview" desc="See completed work, actual payments, tips, expenses, and outstanding balances separately."/>
+    {loading ? <div className="empty">Loading business totals…</div> : <>
+      {periods.map(period => {
+        const rows = [
+          {label:'Earned service income',value:earned(period.key),note:'Completed jobs'},
+          {label:'Payments received',value:received(period.key),note:'Actual customer payments'},
+          {label:'Tips',value:tipIncome(period.key),note:'Tracked separately'},
+          {label:'Expenses',value:costs(period.key),note:'Recorded business costs'},
+          {label:'Net cash profit',value:received(period.key) + tipIncome(period.key) - costs(period.key),note:'Payments + tips − expenses'}
+        ];
+        return <section className="panel" key={period.key} style={{marginBottom:16}}>
+          <div className="panel-title"><div><h3>{period.label}</h3><p>{period.key === 'all' ? 'All recorded activity, including historical payments without dates.' : 'Based on recorded transaction dates.'}</p></div></div>
+          <div className="payment-summary-grid">{rows.map(row => <div className="payment-summary-card" key={row.label}><span>{row.label}</span><strong>{money(row.value)}</strong><small>{row.note}</small></div>)}</div>
+        </section>;
+      })}
+      <div className="payment-summary-grid">
+        <div className="payment-summary-card"><span>Outstanding balances</span><strong>{money(outstanding)}</strong><small>Approved and completed jobs</small></div>
+        <div className="payment-summary-card"><span>Business miles this year</span><strong>{miles.toLocaleString('en-US',{maximumFractionDigits:1})} mi</strong><small>Recorded job mileage</small></div>
+        <div className="payment-summary-card"><span>Estimated mileage deduction</span><strong>{money(mileageEstimate)}</strong><small>2026 IRS rates applied by trip date</small></div>
+      </div>
+      <small className="payment-help">Undated historical payments are included in all-time payments received, but not assigned to a month or year. Net cash profit is a bookkeeping view, not taxable profit. The mileage estimate is separate and is not subtracted from cash profit; confirm eligibility and vehicle-expense method for tax filing.</small>
+    </>}
+  </>;
 }
 
 function ExpensesPage({ expenses, jobs, loading, onSave, onDelete }) {
