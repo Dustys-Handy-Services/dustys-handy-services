@@ -595,7 +595,7 @@ function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBook
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = jobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onComplete={onComplete} onPropose={onPropose}/>;
+  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={saveExpense} expenses={expenses} onComplete={onComplete} onPropose={onPropose}/>;
   return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
 
@@ -628,13 +628,18 @@ function PaymentsPage({ jobs, loading, onView }) {
     </div> : <Empty/>}
   </>;
 }
-function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onComplete, onPropose}) {
+function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], onComplete, onPropose}) {
   const [showCompletionMessage, setShowCompletionMessage] = useState(false);
   const [mileageInput, setMileageInput] = useState(String(job.businessMiles || 0));
   const [savingMileage, setSavingMileage] = useState(false);
   const [paidInput, setPaidInput] = useState(String(job.amountPaid || 0));
   const [savingPayment, setSavingPayment] = useState(false);
   const [paymentReceiptReady, setPaymentReceiptReady] = useState(false);
+  const [expenseAmount, setExpenseAmount] = useState('');
+  const [expenseDate, setExpenseDate] = useState(new Date().toISOString().slice(0, 10));
+  const [expenseCategory, setExpenseCategory] = useState('Materials');
+  const [expenseDescription, setExpenseDescription] = useState('');
+  const [savingExpense, setSavingExpense] = useState(false);
   const [completionMessage, setCompletionMessage] = useState("Hi " + job.customer + ", thanks for choosing Dusty's Handy Services! Your " + job.service + " has been completed. Final total: $" + Number(job.price || 0).toFixed(2) + ". We appreciate your business and hope to help you again!");
   const pending = job.status === 'Needs approval';
   const awaiting = job.status === 'Awaiting customer approval';
@@ -652,6 +657,15 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onComplete
     setSavingPayment(false);
     setPaymentReceiptReady(Boolean(saved));
   };
+  const saveJobExpense = async event => {
+    event.preventDefault();
+    if (!Number(expenseAmount) || Number(expenseAmount) <= 0 || !expenseDate) return;
+    setSavingExpense(true);
+    const saved = await onSaveExpense({ booking_id: job.id, amount: expenseAmount, expense_date: expenseDate, category: expenseCategory, description: expenseDescription });
+    setSavingExpense(false);
+    if (saved) { setExpenseAmount(''); setExpenseDescription(''); }
+  };
+  const jobExpenses = expenses.filter(item => item.booking_id === job.id).sort((a, b) => String(b.expense_date).localeCompare(String(a.expense_date)));
   const sendPaymentReceipt = () => {
     if (!job.phone) return;
     const paid = Math.min(Number(job.price || 0), Math.max(0, Number(paidInput) || 0));
@@ -672,6 +686,17 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onComplete
         <label className="payment-input-label">Total round-trip business miles<input type="number" min="0" step="0.1" value={mileageInput} onChange={event => setMileageInput(event.target.value)} placeholder="Example: 24"/></label>
         <button className="primary payment-save" onClick={saveMileage} disabled={savingMileage}>{savingMileage ? 'Saving…' : 'Save mileage'}</button>
         <small className="payment-help">Enter the total miles driven for this job, including the trip there and back. You can update it later.</small>
+      </section>
+      <section className="panel details-panel"><h3>Job expenses</h3>
+        {jobExpenses.length > 0 && <div className="job-expense-history">{jobExpenses.map(item => <p key={item.id}><span>{item.category} · {item.expense_date}</span><strong>${Number(item.amount).toFixed(2)}</strong></p>)}</div>}
+        <form onSubmit={saveJobExpense}>
+          <label className="payment-input-label">Expense amount ($)<input type="number" min="0.01" step="0.01" required value={expenseAmount} onChange={event => setExpenseAmount(event.target.value)} placeholder="Example: 24.50"/></label>
+          <label className="payment-input-label">Date<input type="date" required value={expenseDate} onChange={event => setExpenseDate(event.target.value)}/></label>
+          <label className="payment-input-label">Category<select value={expenseCategory} onChange={event => setExpenseCategory(event.target.value)}>{['Materials','Tools','Supplies','Fuel','Vehicle','Equipment','Other'].map(value => <option key={value}>{value}</option>)}</select></label>
+          <label className="payment-input-label">Description (optional)<input value={expenseDescription} onChange={event => setExpenseDescription(event.target.value)} placeholder="What did you purchase?"/></label>
+          <button className="primary payment-save" type="submit" disabled={savingExpense}>{savingExpense ? 'Saving…' : 'Add expense to this job'}</button>
+        </form>
+        <small className="payment-help">This expense will automatically be linked to {job.customer}'s {job.service} job and included in your Expenses totals.</small>
       </section>
       <section className="panel details-panel"><h3>Payment tracking</h3>
         <p><b>Payment status</b><span className={"payment-status " + paymentLabel.toLowerCase().replace(" ", "-")}>{paymentLabel}</span></p>
