@@ -180,7 +180,15 @@ function App({ onSignOut }) {
       const { data, error } = await supabase.from('business_expenses').select('*').order('expense_date', { ascending: false }).order('created_at', { ascending: false });
       if (!active) return;
       if (error) setNotice('We could not load expenses. Please refresh and try again.');
-      else setExpenses(data || []);
+      else {
+        const receiptPaths = (data || []).filter(item => item.receipt_path).map(item => item.receipt_path);
+        let signedByPath = {};
+        if (receiptPaths.length) {
+          const { data: signed } = await supabase.storage.from('booking-photos').createSignedUrls(receiptPaths, 3600);
+          (signed || []).forEach(item => { if (item.signedUrl) signedByPath[item.path] = item.signedUrl; });
+        }
+        setExpenses((data || []).map(item => ({...item, receiptUrl: signedByPath[item.receipt_path] || ''})));
+      }
       setLoadingExpenses(false);
     }
     loadExpenses();
@@ -190,10 +198,28 @@ function App({ onSignOut }) {
   async function saveExpense(expense) {
     const { data: { user }, error: userError } = await supabase.auth.getUser();
     if (userError || !user) { setNotice('Please sign in again before saving an expense.'); return false; }
-    const payload = { owner_id: user.id, booking_id: expense.booking_id || null, amount: Number(expense.amount), expense_date: expense.expense_date, category: expense.category, description: expense.description.trim() || null };
+    let receiptPath = null;
+    if (expense.receipt_file) {
+      const file = expense.receipt_file;
+      if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) { setNotice('Please choose an image no larger than 8 MB.'); return false; }
+      const extension = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
+      receiptPath = `${crypto.randomUUID()}/${crypto.randomUUID()}.${extension}`;
+      const { error: uploadError } = await supabase.storage.from('booking-photos').upload(receiptPath, file, {contentType:file.type, upsert:false});
+      if (uploadError) { setNotice('We could not upload that receipt. Please try again.'); return false; }
+    }
+    const payload = { owner_id: user.id, booking_id: expense.booking_id || null, amount: Number(expense.amount), expense_date: expense.expense_date, category: expense.category, description: expense.description.trim() || null, receipt_path: receiptPath };
     const { data, error } = await supabase.from('business_expenses').insert(payload).select().single();
-    if (error) { setNotice('We could not save that expense. Please try again.'); return false; }
-    setExpenses(current => [data, ...current]);
+    if (error) {
+      if (receiptPath) await supabase.storage.from('booking-photos').remove([receiptPath]);
+      setNotice('We could not save that expense. Please try again.');
+      return false;
+    }
+    let receiptUrl = '';
+    if (receiptPath) {
+      const { data: signed } = await supabase.storage.from('booking-photos').createSignedUrl(receiptPath, 3600);
+      receiptUrl = signed?.signedUrl || '';
+    }
+    setExpenses(current => [{...data, receiptUrl}, ...current]);
     setNotice('Expense saved.');
     setTimeout(() => setNotice(''), 2600);
     return true;
@@ -201,8 +227,10 @@ function App({ onSignOut }) {
 
   async function deleteExpense(id) {
     if (!window.confirm('Delete this expense?')) return;
+    const expense = expenses.find(item => item.id === id);
     const { error } = await supabase.from('business_expenses').delete().eq('id', id);
     if (error) { setNotice('We could not delete that expense. Please try again.'); return; }
+    if (expense?.receipt_path) await supabase.storage.from('booking-photos').remove([expense.receipt_path]);
     setExpenses(current => current.filter(item => item.id !== id));
     setNotice('Expense deleted.');
     setTimeout(() => setNotice(''), 2600);
@@ -370,7 +398,7 @@ function App({ onSignOut }) {
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -389,6 +417,7 @@ function ExpensesPage({ expenses, jobs, loading, onSave, onDelete }) {
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [category, setCategory] = useState('Materials');
   const [description, setDescription] = useState('');
+  const [receiptFile, setReceiptFile] = useState(null);
   const [bookingId, setBookingId] = useState('');
   const [saving, setSaving] = useState(false);
   const now = new Date();
@@ -399,9 +428,9 @@ function ExpensesPage({ expenses, jobs, loading, onSave, onDelete }) {
     event.preventDefault();
     if (!Number(amount) || Number(amount) <= 0 || !date) return;
     setSaving(true);
-    const ok = await onSave({ amount, expense_date: date, category, description, booking_id: bookingId });
+    const ok = await onSave({ amount, expense_date: date, category, description, booking_id: bookingId, receipt_file: receiptFile });
     setSaving(false);
-    if (ok) { setAmount(''); setDescription(''); setBookingId(''); setDate(new Date().toISOString().slice(0,10)); setCategory('Materials'); }
+    if (ok) { setAmount(''); setDescription(''); setReceiptFile(null); setBookingId(''); setDate(new Date().toISOString().slice(0,10)); setCategory('Materials'); const input = document.getElementById('general-expense-receipt'); if (input) input.value = ''; }
   };
   return <>
     <PageHeading eyebrow="BUSINESS COSTS" title="Expenses" desc="Record job-related purchases and general business expenses."/>
@@ -419,13 +448,14 @@ function ExpensesPage({ expenses, jobs, loading, onSave, onDelete }) {
         <label>Related job (optional)<select value={bookingId} onChange={e=>setBookingId(e.target.value)}><option value="">General business expense</option>{jobs.map(job=><option key={job.id} value={job.id}>{job.customer} — {job.service}</option>)}</select></label>
       </div>
       <label>Description (optional)<input value={description} onChange={e=>setDescription(e.target.value)} placeholder="What was this purchase for?"/></label>
+      <label className="payment-input-label">Receipt photo (optional)<input id="general-expense-receipt" type="file" accept="image/*" onChange={e=>setReceiptFile(e.target.files?.[0] || null)}/><small className="payment-help">Choose a photo or take a picture. Maximum 8 MB.</small></label>
       <button className="primary" type="submit" disabled={saving}>{saving ? 'Saving…' : <><Plus size={16}/> Save expense</>}</button>
     </form>
     <div className="section-head"><div><h2>Expense history</h2><p>All purchases, including general business costs.</p></div><span>{expenses.length} entries</span></div>
     {loading ? <div className="empty">Loading expenses…</div> : expenses.length ? <div className="payment-list">{expenses.map(item => {
       const job = jobs.find(entry => entry.id === item.booking_id);
       return <div className="payment-row expense-row" key={item.id}>
-        <span className="payment-row-main"><strong>{item.category}</strong><small>{item.expense_date} · {job ? job.customer + ' — ' + job.service : 'General business expense'}</small>{item.description && <small>{item.description}</small>}</span>
+        <span className="payment-row-main"><strong>{item.category}</strong><small>{item.expense_date} · {job ? job.customer + ' — ' + job.service : 'General business expense'}</small>{item.description && <small>{item.description}</small>}{item.receiptUrl && <small><a href={item.receiptUrl} target="_blank" rel="noreferrer">View receipt</a></small>}</span>
         <span className="payment-row-balance"><strong>${Number(item.amount).toFixed(2)}</strong></span>
         <button className="text-button" type="button" onClick={()=>onDelete(item.id)}>Delete</button>
       </div>;
@@ -578,7 +608,7 @@ function CalendarPage({ jobs, loading, onView }) {
   </div>;
 }
 
-function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onMileage, onComplete, onNew, onAdjust, onPropose}) {
+function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onMileage, onSaveExpense, expenses, onComplete, onNew, onAdjust, onPropose}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
   const filters = [
@@ -595,7 +625,7 @@ function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBook
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = jobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={saveExpense} expenses={expenses} onComplete={onComplete} onPropose={onPropose}/>;
+  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} onComplete={onComplete} onPropose={onPropose}/>;
   return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
 
@@ -639,6 +669,7 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
   const [expenseDate, setExpenseDate] = useState(new Date().toISOString().slice(0, 10));
   const [expenseCategory, setExpenseCategory] = useState('Materials');
   const [expenseDescription, setExpenseDescription] = useState('');
+  const [expenseReceipt, setExpenseReceipt] = useState(null);
   const [savingExpense, setSavingExpense] = useState(false);
   const [completionMessage, setCompletionMessage] = useState("Hi " + job.customer + ", thanks for choosing Dusty's Handy Services! Your " + job.service + " has been completed. Final total: $" + Number(job.price || 0).toFixed(2) + ". We appreciate your business and hope to help you again!");
   const pending = job.status === 'Needs approval';
@@ -661,9 +692,9 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
     event.preventDefault();
     if (!Number(expenseAmount) || Number(expenseAmount) <= 0 || !expenseDate) return;
     setSavingExpense(true);
-    const saved = await onSaveExpense({ booking_id: job.id, amount: expenseAmount, expense_date: expenseDate, category: expenseCategory, description: expenseDescription });
+    const saved = await onSaveExpense({ booking_id: job.id, amount: expenseAmount, expense_date: expenseDate, category: expenseCategory, description: expenseDescription, receipt_file: expenseReceipt });
     setSavingExpense(false);
-    if (saved) { setExpenseAmount(''); setExpenseDescription(''); }
+    if (saved) { setExpenseAmount(''); setExpenseDescription(''); setExpenseReceipt(null); const input = document.getElementById('job-expense-receipt'); if (input) input.value = ''; }
   };
   const jobExpenses = expenses.filter(item => item.booking_id === job.id).sort((a, b) => String(b.expense_date).localeCompare(String(a.expense_date)));
   const sendPaymentReceipt = () => {
@@ -688,12 +719,13 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
         <small className="payment-help">Enter the total miles driven for this job, including the trip there and back. You can update it later.</small>
       </section>
       <section className="panel details-panel"><h3>Job expenses</h3>
-        {jobExpenses.length > 0 && <div className="job-expense-history">{jobExpenses.map(item => <p key={item.id}><span>{item.category} · {item.expense_date}</span><strong>${Number(item.amount).toFixed(2)}</strong></p>)}</div>}
+        {jobExpenses.length > 0 && <div className="job-expense-history">{jobExpenses.map(item => <p key={item.id}><span>{item.category} · {item.expense_date}{item.receiptUrl && <> · <a href={item.receiptUrl} target="_blank" rel="noreferrer">View receipt</a></>}</span><strong>${Number(item.amount).toFixed(2)}</strong></p>)}</div>}
         <form onSubmit={saveJobExpense}>
           <label className="payment-input-label">Expense amount ($)<input type="number" min="0.01" step="0.01" required value={expenseAmount} onChange={event => setExpenseAmount(event.target.value)} placeholder="Example: 24.50"/></label>
           <label className="payment-input-label">Date<input type="date" required value={expenseDate} onChange={event => setExpenseDate(event.target.value)}/></label>
           <label className="payment-input-label">Category<select value={expenseCategory} onChange={event => setExpenseCategory(event.target.value)}>{['Materials','Tools','Supplies','Fuel','Vehicle','Equipment','Other'].map(value => <option key={value}>{value}</option>)}</select></label>
           <label className="payment-input-label">Description (optional)<input value={expenseDescription} onChange={event => setExpenseDescription(event.target.value)} placeholder="What did you purchase?"/></label>
+          <label className="payment-input-label">Receipt photo (optional)<input id="job-expense-receipt" type="file" accept="image/*" onChange={event => setExpenseReceipt(event.target.files?.[0] || null)}/><small className="payment-help">Choose a photo or take a picture. Maximum 8 MB.</small></label>
           <button className="primary payment-save" type="submit" disabled={savingExpense}>{savingExpense ? 'Saving…' : 'Add expense to this job'}</button>
         </form>
         <small className="payment-help">This expense will automatically be linked to {job.customer}'s {job.service} job and included in your Expenses totals.</small>
