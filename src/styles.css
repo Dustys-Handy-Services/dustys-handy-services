@@ -133,3 +133,5 @@
   .calendar-stage{margin-left:17px}
   .calendar-open{margin-left:auto}
 }
+
+.status.completed{background:#eef0ee;color:#68736b}
