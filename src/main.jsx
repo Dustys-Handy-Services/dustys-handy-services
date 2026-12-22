@@ -147,6 +147,8 @@ function App({ onSignOut }) {
   const [loadingExpenses, setLoadingExpenses] = useState(true);
   const [tips, setTips] = useState([]);
   const [loadingTips, setLoadingTips] = useState(true);
+  const [payments, setPayments] = useState([]);
+  const [loadingPayments, setLoadingPayments] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -194,6 +196,19 @@ function App({ onSignOut }) {
       setLoadingTips(false);
     }
     loadTips();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function loadPayments() {
+      const { data, error } = await supabase.from('business_payments').select('*').order('payment_date', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false });
+      if (!active) return;
+      if (error) setNotice('We could not load payment history. Please refresh and try again.');
+      else setPayments(data || []);
+      setLoadingPayments(false);
+    }
+    loadPayments();
     return () => { active = false; };
   }, []);
 
@@ -313,14 +328,28 @@ function App({ onSignOut }) {
     return true;
   }
 
-  async function updatePayment(id, amount) {
-    const job = jobs.find(item => item.id === id);
-    if (!job) return false;
-    const paid = Math.min(Math.max(0, Number(job.price) || 0), Math.max(0, Number(amount) || 0));
-    const { error } = await supabase.from('bookings').update({ amount_paid: paid }).eq('id', id);
+  async function updatePayment(payment) {
+    const job = jobs.find(item => item.id === payment.booking_id);
+    const amount = Number(payment.amount);
+    if (!job || !Number.isFinite(amount) || amount <= 0 || !payment.payment_date) { setNotice('Enter a payment amount and date.'); return false; }
+    const currentPaid = Math.max(0, Number(job.amountPaid || 0));
+    const remaining = Math.max(0, Number(job.price || 0) - currentPaid);
+    if (amount > remaining) { setNotice('That payment is more than the remaining balance.'); return false; }
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) { setNotice('Please sign in again before recording a payment.'); return false; }
+    const payload = { owner_id: user.id, booking_id: job.id, amount, payment_method: payment.payment_method || 'Other', payment_date: payment.payment_date, is_historical: false, notes: payment.notes || null };
+    const { data, error } = await supabase.from('business_payments').insert(payload).select().single();
     if (error) { setNotice('We could not save that payment. Please try again.'); return false; }
-    setJobs(current => current.map(item => item.id === id ? { ...item, amountPaid: paid } : item));
-    setNotice('Payment updated.');
+    const updatedPaid = currentPaid + amount;
+    const { error: bookingError } = await supabase.from('bookings').update({ amount_paid: updatedPaid }).eq('id', job.id);
+    if (bookingError) {
+      await supabase.from('business_payments').delete().eq('id', data.id);
+      setNotice('The payment was not recorded because the booking balance could not be updated. Please try again.');
+      return false;
+    }
+    setPayments(current => [data, ...current].sort((a,b) => String(b.payment_date || '').localeCompare(String(a.payment_date || '')) || String(b.created_at || '').localeCompare(String(a.created_at || ''))));
+    setJobs(current => current.map(item => item.id === job.id ? { ...item, amountPaid: updatedPaid } : item));
+    setNotice('Payment recorded.');
     setTimeout(() => setNotice(''), 2600);
     return true;
   }
@@ -448,9 +477,9 @@ function App({ onSignOut }) {
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
-        {page === 'Payments' && <PaymentsPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
         {page === 'Tips' && <TipsPage tips={tips} jobs={jobs} loading={loadingTips} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -659,7 +688,7 @@ function CalendarPage({ jobs, loading, onView }) {
   </div>;
 }
 
-function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], onSaveTip, onComplete, onNew, onAdjust, onPropose}) {
+function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], payments = [], onSaveTip, onComplete, onNew, onAdjust, onPropose}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
   const filters = [
@@ -676,7 +705,7 @@ function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBook
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = jobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose}/>;
+  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose}/>;
   return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
 
@@ -687,7 +716,7 @@ function paymentAmounts(job) {
   return { total, paid, remaining: Math.max(0, total - paid), status: paid <= 0 ? 'Unpaid' : paid >= total ? 'Paid' : 'Partially paid' };
 }
 
-function PaymentsPage({ jobs, loading, onView }) {
+function PaymentsPage({ jobs, payments = [], loading, loadingPayments, onView }) {
   const billable = jobs.filter(job => ['Approved', 'Completed'].includes(job.status) && Number(job.price || 0) > 0);
   const outstanding = billable.reduce((sum, job) => sum + paymentAmounts(job).remaining, 0);
   const collected = billable.reduce((sum, job) => sum + paymentAmounts(job).paid, 0);
@@ -707,13 +736,18 @@ function PaymentsPage({ jobs, loading, onView }) {
         <span className={'payment-status ' + p.status.toLowerCase().replace(' ', '-')}>{p.status}</span><span className="calendar-open">Details ›</span>
       </button>; })}
     </div> : <Empty/>}
+    <div className="section-head"><div><h2>Payment history</h2><p>Individual payments, including transferred historical balances.</p></div><span>{payments.length} entries</span></div>
+    {loadingPayments ? <div className="empty">Loading payment history…</div> : payments.length ? <div className="payment-list">{payments.map(item => { const job = jobs.find(entry => entry.id === item.booking_id); return <div className="payment-row" key={item.id}><span className="payment-row-main"><strong>{job?.customer || 'Booking'}</strong><small>{job ? job.service + ' · ' : ''}{item.payment_date || 'Historical date not recorded'} · {item.payment_method}</small>{item.is_historical && <small>Opening balance transferred from previous records</small>}</span><span className="payment-row-balance"><strong>${Number(item.amount).toFixed(2)}</strong></span></div>; })}</div> : <div className="empty">No individual payments recorded yet.</div>}
   </>;
 }
-function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], onSaveTip, onComplete, onPropose}) {
+function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose}) {
   const [showCompletionMessage, setShowCompletionMessage] = useState(false);
   const [mileageInput, setMileageInput] = useState(String(job.businessMiles || 0));
   const [savingMileage, setSavingMileage] = useState(false);
-  const [paidInput, setPaidInput] = useState(String(job.amountPaid || 0));
+  const [paymentAmount, setPaymentAmount] = useState('');
+  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
+  const [paymentMethod, setPaymentMethod] = useState('Cash');
+  const [lastPaymentAmount, setLastPaymentAmount] = useState(0);
   const [savingPayment, setSavingPayment] = useState(false);
   const [paymentReceiptReady, setPaymentReceiptReady] = useState(false);
   const [expenseAmount, setExpenseAmount] = useState('');
@@ -740,9 +774,10 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
   };
   const savePayment = async () => {
     setSavingPayment(true);
-    const saved = await onPayment(job.id, paidInput);
+    const saved = await onPayment({ booking_id: job.id, amount: paymentAmount, payment_date: paymentDate, payment_method: paymentMethod });
     setSavingPayment(false);
     setPaymentReceiptReady(Boolean(saved));
+    if (saved) { setLastPaymentAmount(Number(paymentAmount)); setPaymentAmount(''); }
   };
   const saveJobExpense = async event => {
     event.preventDefault();
@@ -765,9 +800,8 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
   };
   const sendPaymentReceipt = () => {
     if (!job.phone) return;
-    const paid = Math.min(Number(job.price || 0), Math.max(0, Number(paidInput) || 0));
-    const balance = Math.max(0, Number(job.price || 0) - paid);
-    const message = "Hi " + job.customer + ", thanks! We received $" + paid.toFixed(2) + " for your " + job.service + ". Remaining balance: $" + balance.toFixed(2) + ". - Dusty's Handy Services";
+    const balance = Math.max(0, Number(job.price || 0) - Number(job.amountPaid || 0));
+    const message = "Hi " + job.customer + ", thanks! We received $" + lastPaymentAmount.toFixed(2) + " for your " + job.service + ". Remaining balance: $" + balance.toFixed(2) + ". - Dusty's Handy Services";
     const phone = String(job.phone).replace(/[^+\\d]/g, '');
     window.location.href = 'sms:' + phone + '?&body=' + encodeURIComponent(message);
   };
@@ -813,10 +847,15 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
         <p><b>Job total</b><span>${Number(job.price || 0).toFixed(2)}</span></p>
         <p><b>Amount paid</b><span>${amountPaid.toFixed(2)}</span></p>
         <p><b>Still owed</b><strong>${remaining.toFixed(2)}</strong></p>
-        <label className="payment-input-label">Total amount received ($)<input type="number" min="0" max={Number(job.price || 0)} step="0.01" value={paidInput} onFocus={event => { if (event.target.value === '0') setPaidInput(''); }} onChange={event => { setPaidInput(event.target.value); setPaymentReceiptReady(false); }}/></label>
-        <button className="primary payment-save" onClick={savePayment} disabled={savingPayment}>{savingPayment ? "Saving…" : "Save payment"}</button>
+        {payments.filter(item => item.booking_id === job.id).length > 0 && <div className="job-expense-history">{payments.filter(item => item.booking_id === job.id).sort((a,b) => String(b.payment_date || '').localeCompare(String(a.payment_date || '')) || String(b.created_at || '').localeCompare(String(a.created_at || ''))).map(item => <p key={item.id}><span>{item.payment_date || 'Historical date not recorded'} · {item.payment_method}{item.is_historical ? ' · Historical' : ''}</span><strong>${Number(item.amount).toFixed(2)}</strong></p>)}</div>}
+        <form onSubmit={event => { event.preventDefault(); savePayment(); }}>
+          <label className="payment-input-label">New payment received ($)<input type="number" min="0.01" max={remaining} step="0.01" required value={paymentAmount} onChange={event => { setPaymentAmount(event.target.value); setPaymentReceiptReady(false); }} placeholder="Example: 50.00"/></label>
+          <label className="payment-input-label">Payment date<input type="date" required value={paymentDate} onChange={event => setPaymentDate(event.target.value)}/></label>
+          <label className="payment-input-label">Payment method<select value={paymentMethod} onChange={event => setPaymentMethod(event.target.value)}>{['Cash','Card','Check','Bank transfer','Other'].map(value => <option key={value}>{value}</option>)}</select></label>
+          <button className="primary payment-save" type="submit" disabled={savingPayment || remaining <= 0}>{savingPayment ? "Saving…" : "Record payment"}</button>
+        </form>
         {paymentReceiptReady && job.phone && <button className="secondary payment-save" onClick={sendPaymentReceipt}>Text payment receipt (optional)</button>}
-        <small className="payment-help">Enter the total received so far. This does not change the job completion status. No message is sent unless you choose to text the receipt.</small>
+        <small className="payment-help">Each entry records one payment with its own date and method. The booking balance updates automatically. Historical payments keep their dates blank when the original date was not recorded. No message is sent unless you choose to text the receipt.</small>
       </section>
       <section className="panel details-panel details-wide"><h3>Job details</h3><p className="details-notes">{job.notes ? renderNotesWithLinks(job.notes) : 'No additional job details provided.'}</p>{job.photoUrls?.length > 0 && <div className="details-photos">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View attached photo {index+1}</a>)}</div>}</section>
     </div>
