@@ -116,6 +116,7 @@ function mapDatabaseBooking(row) {
     status: !row.status || ['pending', 'needs approval'].includes(String(row.status).trim().toLowerCase()) ? 'Needs approval' : String(row.status).trim().toLowerCase() === 'approved' ? 'Approved' : String(row.status).trim().toLowerCase() === 'declined' ? 'Declined' : String(row.status).trim().toLowerCase() === 'completed' ? 'Completed' : row.status,
     type: row.booking_type === 'instant' ? 'Instant booking' : 'Approval required',
     price: Number(row.final_price ?? row.estimated_price ?? 0),
+    amountPaid: Number(row.amount_paid || 0),
     originalPrice: Number(row.estimated_price ?? 0),
     notes: row.notes,
     photoPaths: Array.isArray(row.photo_paths) ? row.photo_paths : [],
@@ -178,6 +179,7 @@ function App({ onSignOut }) {
     { name: 'Dashboard', icon: LayoutDashboard },
     { name: 'Bookings', icon: CalendarDays },
     { name: 'Calendar', icon: CalendarCheck },
+    { name: 'Payments', icon: CircleDollarSign },
     { name: 'Services', icon: Wrench },
     { name: 'Settings', icon: Settings }
   ];
@@ -190,6 +192,18 @@ function App({ onSignOut }) {
     }
     setJobs(current => current.map(j => j.id === id ? { ...j, status } : j));
     setNotice(status === 'Approved' ? 'Booking approved.' : status === 'Completed' ? 'Job marked as completed.' : 'Booking declined.');
+    setTimeout(() => setNotice(''), 2600);
+    return true;
+  }
+
+  async function updatePayment(id, amount) {
+    const job = jobs.find(item => item.id === id);
+    if (!job) return false;
+    const paid = Math.min(Math.max(0, Number(job.price) || 0), Math.max(0, Number(amount) || 0));
+    const { error } = await supabase.from('bookings').update({ amount_paid: paid }).eq('id', id);
+    if (error) { setNotice('We could not save that payment. Please try again.'); return false; }
+    setJobs(current => current.map(item => item.id === id ? { ...item, amountPaid: paid } : item));
+    setNotice('Payment updated.');
     setTimeout(() => setNotice(''), 2600);
     return true;
   }
@@ -305,8 +319,9 @@ function App({ onSignOut }) {
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Payments' && <PaymentsPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
       </div>
@@ -461,7 +476,7 @@ function CalendarPage({ jobs, loading, onView }) {
   </div>;
 }
 
-function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onComplete, onNew, onAdjust, onPropose}) {
+function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onComplete, onNew, onAdjust, onPropose}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
   const filters = [
@@ -478,16 +493,50 @@ function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBook
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = jobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onComplete={onComplete} onPropose={onPropose}/>;
+  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onComplete={onComplete} onPropose={onPropose}/>;
   return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
 
 
-function BookingDetails({job, onBack, onStatus, onComplete, onPropose}) {
+function paymentAmounts(job) {
+  const total = Number(job.price || 0);
+  const paid = Math.min(total, Math.max(0, Number(job.amountPaid || 0)));
+  return { total, paid, remaining: Math.max(0, total - paid), status: paid <= 0 ? 'Unpaid' : paid >= total ? 'Paid' : 'Partially paid' };
+}
+
+function PaymentsPage({ jobs, loading, onView }) {
+  const billable = jobs.filter(job => ['Approved', 'Completed'].includes(job.status) && Number(job.price || 0) > 0);
+  const outstanding = billable.reduce((sum, job) => sum + paymentAmounts(job).remaining, 0);
+  const collected = billable.reduce((sum, job) => sum + paymentAmounts(job).paid, 0);
+  const unpaid = billable.filter(job => paymentAmounts(job).status === 'Unpaid');
+  const partial = billable.filter(job => paymentAmounts(job).status === 'Partially paid');
+  return <><PageHeading eyebrow="MONEY & CUSTOMER PAYMENTS" title="Payment tracker" desc="Track what customers have paid and what is still outstanding."/>
+    <div className="payment-summary-grid">
+      <div className="payment-summary-card"><span>Total outstanding</span><strong>${outstanding.toFixed(2)}</strong><small>Approved and completed jobs</small></div>
+      <div className="payment-summary-card"><span>Total collected</span><strong>${collected.toFixed(2)}</strong><small>Payments recorded so far</small></div>
+      <div className="payment-summary-card"><span>Unpaid / partial</span><strong>{unpaid.length + partial.length}</strong><small>{unpaid.length} unpaid · {partial.length} partially paid</small></div>
+    </div>
+    <div className="section-head"><div><h2>Customer balances</h2><p>Tap a job to record or update a payment.</p></div><span>{billable.length} billable jobs</span></div>
+    {loading ? <div className="empty">Loading payments…</div> : billable.length ? <div className="payment-list">
+      {billable.map(job => { const p = paymentAmounts(job); return <button type="button" className="payment-row" key={job.id} onClick={() => onView(job.id)}>
+        <span className="payment-row-main"><strong>{job.customer}</strong><small>{job.service} · {job.date}</small></span>
+        <span className="payment-row-balance"><strong>${p.remaining.toFixed(2)} owed</strong><small>${p.paid.toFixed(2)} of ${p.total.toFixed(2)} paid</small></span>
+        <span className={'payment-status ' + p.status.toLowerCase().replace(' ', '-')}>{p.status}</span><span className="calendar-open">Details ›</span>
+      </button>; })}
+    </div> : <Empty/>}
+  </>;
+}
+function BookingDetails({job, onBack, onStatus, onPayment, onComplete, onPropose}) {
   const [showCompletionMessage, setShowCompletionMessage] = useState(false);
+  const [paidInput, setPaidInput] = useState(String(job.amountPaid || 0));
+  const [savingPayment, setSavingPayment] = useState(false);
   const [completionMessage, setCompletionMessage] = useState("Hi " + job.customer + ", thanks for choosing Dusty's Handy Services! Your " + job.service + " has been completed. Final total: $" + Number(job.price || 0).toFixed(2) + ". We appreciate your business and hope to help you again!");
   const pending = job.status === 'Needs approval';
   const awaiting = job.status === 'Awaiting customer approval';
+  const amountPaid = Number(job.amountPaid || 0);
+  const remaining = Math.max(0, Number(job.price || 0) - amountPaid);
+  const paymentLabel = amountPaid <= 0 ? 'Unpaid' : remaining <= 0 ? 'Paid' : 'Partially paid';
+  const savePayment = async () => { setSavingPayment(true); await onPayment(job.id, paidInput); setSavingPayment(false); };
   return <div className="booking-details">
     <button className="text-button back-to-bookings" onClick={onBack}>‹ Back to bookings</button>
     <PageHeading eyebrow="BOOKING DETAILS" title={job.customer || 'Customer booking'} desc={job.service}/>
@@ -495,6 +544,15 @@ function BookingDetails({job, onBack, onStatus, onComplete, onPropose}) {
     <div className="details-grid">
       <section className="panel details-panel"><h3>Appointment</h3><p><b>Service</b><span>{job.service}</span></p><p><b>Date</b><span>{job.rawDate || job.date}</span></p><p><b>Time</b><span>{job.time}</span></p><p><b>Duration</b><span>{job.duration ? job.duration + ' hours' : 'Quote required'}</span></p><p><b>Price</b><span>{job.price ? '$' + Number(job.price).toFixed(2) : 'Quote required'}</span></p><p><b>Booking type</b><span>{job.type}</span></p></section>
       <section className="panel details-panel"><h3>Customer contact</h3><p><b>Name</b><span>{job.customer}</span></p><p><b>Phone</b><span>{job.phone || 'Not provided'}</span></p><p><b>Email</b><span>{job.email || 'Not provided'}</span></p><p><b>Job address</b><span>{job.address || 'Not provided'}</span></p><div className="details-contact-actions">{job.phone && <><a className="secondary" href={'tel:' + job.phone}><Phone size={15}/> Call</a><a className="secondary" href={'sms:' + job.phone}>Text</a></>}</div></section>
+      <section className="panel details-panel"><h3>Payment tracking</h3>
+        <p><b>Payment status</b><span className={"payment-status " + paymentLabel.toLowerCase().replace(" ", "-")}>{paymentLabel}</span></p>
+        <p><b>Job total</b><span>${Number(job.price || 0).toFixed(2)}</span></p>
+        <p><b>Amount paid</b><span>${amountPaid.toFixed(2)}</span></p>
+        <p><b>Still owed</b><strong>${remaining.toFixed(2)}</strong></p>
+        <label className="payment-input-label">Total amount received ($)<input type="number" min="0" max={Number(job.price || 0)} step="0.01" value={paidInput} onChange={event => setPaidInput(event.target.value)}/></label>
+        <button className="primary payment-save" onClick={savePayment} disabled={savingPayment}>{savingPayment ? "Saving…" : "Save payment"}</button>
+        <small className="payment-help">Enter the total received so far. This does not change the job completion status.</small>
+      </section>
       <section className="panel details-panel details-wide"><h3>Job details</h3><p className="details-notes">{job.notes || 'No additional job details provided.'}</p>{job.photoUrls?.length > 0 && <div className="details-photos">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View attached photo {index+1}</a>)}</div>}</section>
     </div>
     <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised offer</button>}{job.status === 'Approved' && !showCompletionMessage && <button className="primary" onClick={() => setShowCompletionMessage(true)}><Check size={16}/> Mark job completed</button>}</div>{showCompletionMessage && <div className="completion-message-panel"><h3>Thank the customer</h3><p>Review or personalize this text before opening Messages.</p><textarea rows="5" value={completionMessage} onChange={event => setCompletionMessage(event.target.value)}/><div className="details-action-buttons"><button className="secondary" onClick={() => setShowCompletionMessage(false)}>Cancel</button><button className="primary" onClick={() => onComplete(job.id, completionMessage)}><Check size={16}/> Mark completed &amp; open text</button></div><small>Messages will open with this text ready. You’ll review it and tap Send.</small></div>}</div>
