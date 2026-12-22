@@ -849,13 +849,25 @@ function CustomerBooking() {
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [validationAttempted, setValidationAttempted] = useState(false);
   const update = (key, value) => setForm(old => ({ ...old, [key]: value }));
   const instant = false;
   const price = form.duration === 'quote' ? null : 75 + Math.round((Number(form.duration) - 1) * 2) * 25;
   const submit = async (e) => {
     e.preventDefault();
-    setSubmitting(true);
     setSubmitError('');
+    const bookingForm = e.currentTarget;
+    if (!bookingForm.checkValidity()) {
+      setValidationAttempted(true);
+      const firstInvalid = bookingForm.querySelector(':invalid');
+      if (firstInvalid) {
+        firstInvalid.focus();
+        firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      setSubmitError('Please check the fields highlighted in red and complete or correct them.');
+      return;
+    }
+    setSubmitting(true);
     if (photos.length > 5) {
       setSubmitting(false);
       setSubmitError('Please choose no more than 5 photos.');
@@ -904,7 +916,7 @@ function CustomerBooking() {
     <main className="customer-content">
       <div className="customer-hero"><div className="eyebrow">LOCAL HELP YOU CAN COUNT ON</div><h1>Let's get that project done.</h1><p>Tell us what you need, and we'll help get it on the schedule.</p></div>
       {submitted ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>Thanks, {form.customer}!</h2><p>Your request has been sent to Dusty's Handy Services. It is not confirmed yet; Dusty will review it and contact you to confirm availability and details.</p><button className="primary" onClick={() => setSubmitted(false)}>Back to booking form</button></div> :
-      <form className="customer-form" onSubmit={submit}>
+      <form className={`customer-form${validationAttempted ? ' validation-attempted' : ''}`} onSubmit={submit} noValidate>
         <div className="customer-form-heading"><div><h2>Request an appointment</h2><p>Fill in the details below to get started.</p></div><span className="service-mode">Owner approval required</span></div>
         <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name} value={s.name}>{s.name}</option>)}</select><small className="customer-typical">{services.find(s=>s.name === form.service)?.typical}</small></label>
         <div className="customer-grid"><label>Your name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Full name"/></label><label>Phone number<input required type="tel" value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Best number to reach you"/></label></div>
