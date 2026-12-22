@@ -1136,6 +1136,10 @@ function CustomerProposal() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [responded, setResponded] = useState(false);
+  const [mode, setMode] = useState('');
+  const [reason, setReason] = useState('');
+  const [comments, setComments] = useState('');
+  const [requestMessage, setRequestMessage] = useState('');
   const endpoint = 'https://grxrmhfrlurrimhfaxwu.supabase.co/functions/v1/Booking-response';
 
   useEffect(() => {
@@ -1152,21 +1156,42 @@ function CustomerProposal() {
   }, []);
 
   const respond = async (answer) => {
+    if (answer === 'declined' && !reason) {
+      setMessage('Please choose a reason so Dusty knows why the revised booking does not work.');
+      return;
+    }
+    if (answer === 'request_changes' && !requestMessage.trim()) {
+      setMessage('Please enter a message or describe the change you would like.');
+      return;
+    }
     setBusy(true);
     setMessage('');
     try {
+      const body = { token, response: answer };
+      if (answer === 'declined') {
+        body.reason = reason;
+        body.message = comments.trim();
+      }
+      if (answer === 'request_changes') body.message = requestMessage.trim();
       const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: import.meta.env.VITE_SUPABASE_ANON_KEY, Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}` },
-        body: JSON.stringify({ token, response: answer })
+        body: JSON.stringify(body)
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'We could not record your response.');
       setMessage(result.message || (answer === 'accepted'
         ? 'Your revised booking has been accepted! Your appointment is confirmed.'
-        : 'You have declined the revised booking. Dusty has been notified.'));
-      setResponded(true);
-      setProposal(null);
+        : answer === 'declined'
+          ? 'Your feedback has been sent to Dusty.'
+          : 'Your message has been sent to Dusty. Your proposal is still open.'));
+      if (answer === 'request_changes') {
+        setRequestMessage('');
+        setMode('');
+      } else {
+        setResponded(true);
+        setProposal(null);
+      }
     } catch (error) {
       setMessage(error.message);
     } finally {
@@ -1178,13 +1203,28 @@ function CustomerProposal() {
     <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><span>BOOKING UPDATE</span></header>
     <main className="customer-content">
       <div className="customer-hero"><div className="eyebrow">DUSTY'S HANDY SERVICES</div><h1>Review your updated booking.</h1><p>Please check the proposed details below and let us know if they work for you.</p></div>
-      {loading ? <div className="customer-success">Loading your booking update…</div> : responded ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>{message}</h2><p>{message.includes('accepted') ? 'Your revised booking is confirmed. Thank you for choosing Dusty\'s Handy Services!' : 'Dusty has been notified of your response. If you have questions, please contact Dusty\'s Handy Services directly.'}</p></div> : proposal ? <div className="customer-success">
+      {loading ? <div className="customer-success">Loading your booking update…</div> : responded ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>{message}</h2><p>{message.includes('accepted') ? 'Your revised booking is confirmed. Thank you for choosing Dusty\'s Handy Services!' : 'Dusty has been notified of your response. Thank you for getting back to us.'}</p></div> : proposal ? <div className="customer-success">
         <h2>{proposal.service}</h2>
         <div className="proposal-review"><p><strong>Date:</strong> {new Date(`${proposal.date}T12:00:00`).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Time:</strong> {formatBookingTime(proposal.time)}</p><p><strong>Estimated duration:</strong> {proposal.duration === 'quote' ? 'Quote required' : `${proposal.duration} hours`}</p><p><strong>Proposed price:</strong> ${Number(proposal.price).toFixed(2)}</p>{proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}</div>
-        <p>Accepting confirms these revised booking details. If you decline, Dusty will be notified.</p>
-        <div className="modal-actions"><button className="secondary" disabled={busy} onClick={()=>respond('declined')}>Decline changes</button><button className="primary" disabled={busy} onClick={()=>respond('accepted')}>{busy?'Sending…':'Accept changes'}</button></div>
+        <p>Accepting confirms these revised booking details. If something does not work, you can decline with a reason or ask Dusty a question without declining.</p>
+        {proposal.ownerReplies?.length > 0 && <section className="proposal-review"><h3>Messages from Dusty</h3>{proposal.ownerReplies.map((reply,index)=><p key={reply.id || index}><strong>{new Date(reply.created_at).toLocaleString()}</strong><br/>{reply.message}</p>)}</section>}
+        {message && <p className="customer-disclaimer" role="status">{message}</p>}
+        {!mode ? <div className="modal-actions">
+          <button className="secondary" disabled={busy} onClick={()=>setMode('decline')}>Decline changes</button>
+          <button className="secondary" disabled={busy} onClick={()=>setMode('contact')}>Request changes / Contact Dusty</button>
+          <button className="primary" disabled={busy} onClick={()=>respond('accepted')}>{busy?'Sending…':'Accept changes'}</button>
+        </div> : mode === 'decline' ? <form className="customer-form" onSubmit={event=>{event.preventDefault();respond('declined');}}>
+          <h3>Why does this proposal not work?</h3>
+          <label>Reason<select required value={reason} onChange={event=>setReason(event.target.value)}><option value="">Choose a reason</option><option value="Different price">The price is different than expected</option><option value="Change date or time">I need a different date or time</option><option value="Question about service">I have a question about the service</option><option value="Decided not to proceed">I decided not to move forward</option><option value="Other">Other</option></select></label>
+          <label>Additional comments <span className="optional">(optional)</span><textarea rows="4" maxLength="3000" value={comments} onChange={event=>setComments(event.target.value)} placeholder="Tell Dusty a little more, if you'd like."/></label>
+          <div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={()=>setMode('')}>Back</button><button className="primary" type="submit" disabled={busy}>{busy?'Sending…':'Send decline & feedback'}</button></div>
+        </form> : <form className="customer-form" onSubmit={event=>{event.preventDefault();respond('request_changes');}}>
+          <h3>How can Dusty help?</h3>
+          <p>Ask a question or describe the change you need. This will not decline your proposal.</p>
+          <label>Your message<textarea rows="5" required maxLength="3000" value={requestMessage} onChange={event=>setRequestMessage(event.target.value)} placeholder="For example, could we look at a different date or talk about the price?"/></label>
+          <div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={()=>setMode('')}>Back</button><button className="primary" type="submit" disabled={busy}>{busy?'Sending…':'Send message'}</button></div>
+        </form>}
       </div> : <div className="customer-success"><h2>{message || 'This link is unavailable.'}</h2><p>If you need help, please contact Dusty's Handy Services directly.</p></div>}
-      {message && proposal && <p className="customer-disclaimer" role="alert">{message}</p>}
       <footer className="customer-footer">Dusty's Handy Services · Festus, Missouri and surrounding areas</footer>
     </main>
   </div>;
