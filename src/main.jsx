@@ -1284,9 +1284,10 @@ function CustomerProposal() {
         <h2>{proposal.service}</h2>
         <div className="proposal-review"><p><strong>Date:</strong> {new Date(`${proposal.date}T12:00:00`).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Time:</strong> {formatBookingTime(proposal.time)}</p><p><strong>Estimated duration:</strong> {proposal.duration === 'quote' ? 'Quote required' : `${proposal.duration} hours`}</p><p><strong>Proposed price:</strong> ${Number(proposal.price).toFixed(2)}</p>{proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}</div>
         <p>Accepting confirms these revised booking details. If something does not work, you can decline with a reason or ask Dusty a question without declining.</p>
-        {proposal.ownerReplies?.length > 0 && <section className="proposal-review"><h3>Messages from Dusty</h3>{proposal.ownerReplies.map((reply,index)=><p key={reply.id || index}><strong>{new Date(reply.created_at).toLocaleString()}</strong><br/>{reply.message}</p>)}</section>}
+        {proposal.conversation?.length > 0 && <section className="proposal-review"><h3>Conversation</h3>{proposal.conversation.map((entry,index)=><p key={entry.id || index}><strong>{entry.sender === 'owner' ? 'Dusty' : 'You'} · {new Date(entry.created_at).toLocaleString()}</strong>{entry.reason && <><br/><strong>Reason:</strong> {entry.reason}</>}<br/>{entry.message}</p>)}</section>}
+        {proposal.canRespond === false && <p className="customer-disclaimer">This proposal has already been answered. You can still review the conversation above.</p>}
         {message && <p className="customer-disclaimer" role="status">{message}</p>}
-        {!mode ? <div className="modal-actions">
+        {proposal.canRespond !== false && (!mode ? <div className="modal-actions">
           <button className="secondary" disabled={busy} onClick={()=>setMode('decline')}>Decline changes</button>
           <button className="secondary" disabled={busy} onClick={()=>setMode('contact')}>Request changes / Contact Dusty</button>
           <button className="primary" disabled={busy} onClick={()=>respond('accepted')}>{busy?'Sending…':'Accept changes'}</button>
@@ -1300,7 +1301,7 @@ function CustomerProposal() {
           <p>Ask a question or describe the change you need. This will not decline your proposal.</p>
           <label>Your message<textarea rows="5" required maxLength="3000" value={requestMessage} onChange={event=>setRequestMessage(event.target.value)} placeholder="For example, could we look at a different date or talk about the price?"/></label>
           <div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={()=>setMode('')}>Back</button><button className="primary" type="submit" disabled={busy}>{busy?'Sending…':'Send message'}</button></div>
-        </form>}
+        </form>)}
       </div> : <div className="customer-success"><h2>{message || 'This link is unavailable.'}</h2><p>If you need help, please contact Dusty's Handy Services directly.</p></div>}
       <footer className="customer-footer">Dusty's Handy Services · Festus, Missouri and surrounding areas</footer>
     </main>
