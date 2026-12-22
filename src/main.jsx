@@ -844,7 +844,7 @@ function BookingModal({onClose, onSave}) {
 
 
 function CustomerBooking() {
-  const [form, setForm] = useState({ customer: '', phone: '', email: '', service: 'Grill assembly', date: '', time: '', address: '', duration: '1', notes: '' });
+  const [form, setForm] = useState({ customer: '', phone: '', email: '', service: 'Grill assembly', date: '', time: '', street: '', city: '', state: '', zip: '', duration: '1', notes: '' });
   const [photos, setPhotos] = useState([]);
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -885,7 +885,7 @@ function CustomerBooking() {
       service: form.service,
       booking_date: form.date,
       booking_time: form.time,
-      address: form.address.trim(),
+      address: [form.street.trim(), [form.city.trim(), form.state.trim(), form.zip.trim()].filter(Boolean).join(' ')].filter(Boolean).join(', '),
       duration: String(form.duration),
       booking_type: 'approval',
       estimated_price: price === null ? 0 : price,
@@ -909,7 +909,9 @@ function CustomerBooking() {
         <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name} value={s.name}>{s.name}</option>)}</select><small className="customer-typical">{services.find(s=>s.name === form.service)?.typical}</small></label>
         <div className="customer-grid"><label>Your name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Full name"/></label><label>Phone number<input required type="tel" value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Best number to reach you"/></label></div>
         <label>Email address <span className="optional">(optional)</span><input type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com"/></label>
-        <label>Job address<input required value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street address, city, ZIP"/></label>
+        <label>Street address<input required autoComplete="street-address" value={form.street} onChange={e=>update('street',e.target.value)} placeholder="House number and street name"/></label>
+        <div className="customer-grid"><label>City <span className="optional">(optional)</span><input autoComplete="address-level2" value={form.city} onChange={e=>update('city',e.target.value)} placeholder="City"/></label><label>State <span className="optional">(optional)</span><input autoComplete="address-level1" value={form.state} onChange={e=>update('state',e.target.value)} placeholder="State"/></label></div>
+        <label>ZIP code<input required inputMode="numeric" autoComplete="postal-code" pattern="[0-9]{5}(-[0-9]{4})?" title="Enter a 5-digit ZIP code, or ZIP+4." value={form.zip} onChange={e=>update('zip',e.target.value)} placeholder="5-digit ZIP code"/></label>
         <div className="customer-grid"><label>Preferred date<input required type="date" min={new Date().toISOString().slice(0,10)} value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred start time<select required value={form.time} onChange={e=>update('time',e.target.value)}><option value="">Choose a time</option>{Array.from({length:41},(_,i)=>{const minutes=9*60+i*15,h=Math.floor(minutes/60),m=minutes%60,v=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;return <option key={v} value={v}>{new Date(2000,0,1,h,m).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</option>;})}</select><small className="customer-typical">Need a different time? If these times don't work for your schedule, let us know in the job notes. We'll do our best to accommodate special scheduling requests.</small></label></div>
         <label>Describe the job <span className="optional">(optional, but helpful)</span><textarea rows="4" value={form.notes} onChange={e=>update('notes',e.target.value)} placeholder="For example: assemble a king-size bed, two nightstands, and a dresser." /></label>
         <label>Attach photos <span className="optional">(optional · up to 5 photos)</span><input type="file" accept="image/jpeg,image/png,image/heic,image/heif" multiple onChange={e=>setPhotos(Array.from(e.target.files || []).slice(0,5))}/><small className="customer-typical">JPG, PNG, or HEIC. Maximum 8 MB per photo. {photos.length} selected.</small></label>
