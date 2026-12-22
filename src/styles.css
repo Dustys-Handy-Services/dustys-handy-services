@@ -54,3 +54,82 @@
 .details-actions{margin-top:18px;padding:18px;background:#fff;border:1px solid #e5ebe6;border-radius:14px}
 .details-action-buttons{margin-top:0}
 @media(max-width:640px){.details-grid{grid-template-columns:1fr}.details-wide{grid-column:auto}.needs-attention{align-items:flex-start}.needs-attention .text-button{font-size:12px}.details-panel>p{align-items:flex-start}.details-panel>p b{flex-basis:38%}}
+
+
+/* Owner booking calendar */
+.calendar-page{max-width:100%}
+.calendar-toolbar{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:4px 0 15px}
+.calendar-period,.calendar-view-controls{display:flex;align-items:center;gap:10px}
+.calendar-period h2{font:800 19px Manrope;margin:0;color:#26372d;min-width:150px;text-align:center}
+.calendar-arrow{width:34px;height:34px;border:1px solid #e2e8e2;border-radius:8px;background:#fff;color:#526458;font-size:24px;line-height:1;cursor:pointer}
+.calendar-toggle{display:flex;padding:3px;border:1px solid #e1e8e1;background:#fff;border-radius:9px;gap:2px}
+.calendar-toggle button{border:0;background:transparent;color:#748077;border-radius:6px;padding:7px 12px;font-size:11px;font-weight:700;cursor:pointer}
+.calendar-toggle button.active{background:#203c2e;color:#fff}
+.calendar-legend{display:flex;flex-wrap:wrap;gap:12px 17px;padding:12px 15px;background:#fff;border:1px solid #e8ece8;border-radius:10px;margin-bottom:13px}
+.calendar-legend>span{display:inline-flex;align-items:center;gap:6px;font-size:10px;color:#66746a}
+.calendar-dot{display:inline-block;width:8px;height:8px;flex:none;border-radius:50%;background:#9aa49c}
+.calendar-dot.pending,.calendar-day-dots .pending{background:#d99a36}
+.calendar-dot.approved,.calendar-day-dots .approved{background:#4d8a5a}
+.calendar-dot.customer,.calendar-day-dots .customer{background:#4784bd}
+.calendar-dot.declined,.calendar-day-dots .declined{background:#bd625c}
+.calendar-dot.completed,.calendar-day-dots .completed{background:#87918a}
+.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));background:#fff;border:1px solid #e6ebe6;border-radius:12px;overflow:hidden}
+.calendar-weekday{padding:10px 5px;text-align:center;background:#f7f9f7;color:#839087;font-size:10px;font-weight:800;border-bottom:1px solid #e8ece8}
+.calendar-day{min-width:0;min-height:88px;border:0;border-right:1px solid #edf0ed;border-bottom:1px solid #edf0ed;background:#fff;padding:8px;display:flex;flex-direction:column;align-items:flex-start;gap:5px;text-align:left;cursor:pointer;color:#334238}
+.calendar-day:nth-child(7n){border-right:0}
+.calendar-day:hover{background:#f7faf7}
+.calendar-day.selected{background:#eef4ee;box-shadow:inset 0 0 0 2px #52745a}
+.calendar-day.today .calendar-day-number{background:#203c2e;color:#fff;border-radius:50%;width:24px;height:24px;display:grid;place-items:center}
+.calendar-day.outside-month{background:#fafbfa;color:#b5beb7}
+.calendar-day-number{font-size:11px;font-weight:700}
+.calendar-day-count{font-size:9px;color:#718078}
+.calendar-day-dots{display:flex;gap:4px;flex-wrap:wrap;min-height:9px}
+.calendar-day-dots .calendar-dot{width:7px;height:7px}
+.week-view .calendar-day{min-height:126px}
+.calendar-week-job{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-left:3px solid #87918a;background:#f1f3f1;padding:4px 5px;border-radius:3px;font-size:9px;color:#536258}
+.calendar-week-job.pending{border-color:#d99a36;background:#fff6e8}
+.calendar-week-job.approved{border-color:#4d8a5a;background:#edf6ee}
+.calendar-week-job.customer{border-color:#4784bd;background:#eef5fb}
+.calendar-week-job.declined{border-color:#bd625c;background:#fbefee}
+.calendar-week-job.completed{border-color:#87918a;background:#f0f2f0}
+.calendar-day-detail{margin-top:18px;background:#fff;border:1px solid #e8ece8;border-radius:12px;padding:18px}
+.calendar-day-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.calendar-day-heading h2{font:700 16px Manrope;color:#29392f;margin:5px 0 0}
+.calendar-day-heading>span{font-size:10px;color:#78857c;background:#f1f5f1;border-radius:20px;padding:6px 9px}
+.calendar-appointments{display:flex;flex-direction:column}
+.calendar-appointment{display:flex;align-items:center;gap:11px;width:100%;padding:13px 4px;border:0;border-top:1px solid #edf0ed;background:#fff;text-align:left;cursor:pointer}
+.calendar-appointment:hover{background:#fafcfa}
+.calendar-appointment-main{flex:1;min-width:0}
+.calendar-appointment-main strong,.calendar-appointment-main small{display:block}
+.calendar-appointment-main strong{font-size:12px;color:#34443a}
+.calendar-appointment-main small{font-size:10px;color:#849087;margin-top:4px;overflow-wrap:anywhere}
+.calendar-stage{font-size:9px;font-weight:700;border-radius:20px;padding:6px 8px;white-space:nowrap}
+.calendar-stage.pending{background:#fff3df;color:#a76e21}
+.calendar-stage.approved{background:#eaf4ec;color:#4b7954}
+.calendar-stage.customer{background:#eaf2fa;color:#3e719f}
+.calendar-stage.declined{background:#f9eded;color:#a85b57}
+.calendar-stage.completed{background:#eef0ee;color:#68736b}
+.calendar-open{font-size:10px;color:#55705b;font-weight:700;white-space:nowrap}
+.calendar-empty{min-height:110px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:7px;color:#9aa49c}
+.calendar-empty strong{font-size:12px;color:#536258}
+.calendar-empty span{font-size:10px}
+@media(max-width:700px){
+  .calendar-toolbar{align-items:flex-start;flex-direction:column}
+  .calendar-view-controls{width:100%;justify-content:space-between}
+  .calendar-period{width:100%;justify-content:space-between}
+  .calendar-period h2{flex:1}
+  .calendar-legend{gap:9px 12px;padding:10px}
+  .calendar-legend>span{font-size:9px}
+  .calendar-day{min-height:64px;padding:5px 4px;gap:4px}
+  .calendar-day-number{font-size:10px}
+  .calendar-day-count{font-size:8px}
+  .calendar-day-dots{gap:3px}
+  .calendar-day-dots .calendar-dot{width:6px;height:6px}
+  .week-view .calendar-day{min-height:105px}
+  .calendar-week-job{font-size:8px;padding:3px}
+  .calendar-day-detail{padding:13px}
+  .calendar-appointment{gap:7px;flex-wrap:wrap}
+  .calendar-appointment-main{min-width:calc(100% - 25px)}
+  .calendar-stage{margin-left:17px}
+  .calendar-open{margin-left:auto}
+}
