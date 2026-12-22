@@ -722,7 +722,7 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
       <section className="panel details-panel"><h3>Customer contact</h3><p><b>Name</b><span>{job.customer}</span></p><p><b>Phone</b><span>{job.phone || 'Not provided'}</span></p><p><b>Email</b><span>{job.email || 'Not provided'}</span></p><p><b>Job address</b><span>{job.address || 'Not provided'}</span></p><div className="details-contact-actions">{job.phone && <><a className="secondary" href={'tel:' + job.phone}><Phone size={15}/> Call</a><a className="secondary" href={'sms:' + job.phone}>Text</a></>}</div></section>
       <section className="panel details-panel"><h3>Business mileage</h3>
         <p><b>Recorded miles</b><strong>{Number(job.businessMiles || 0).toLocaleString('en-US', {maximumFractionDigits:2})} mi</strong></p>
-        <label className="payment-input-label">Total round-trip business miles<input type="number" min="0" step="0.1" value={mileageInput} onChange={event => setMileageInput(event.target.value)} placeholder="Example: 24"/></label>
+        <label className="payment-input-label">Total round-trip business miles<input type="number" min="0" step="0.1" value={mileageInput} onFocus={event => { if (event.target.value === '0') setMileageInput(''); }} onChange={event => setMileageInput(event.target.value)} placeholder="Example: 24"/></label>
         <button className="primary payment-save" onClick={saveMileage} disabled={savingMileage}>{savingMileage ? 'Saving…' : 'Save mileage'}</button>
         <small className="payment-help">Enter the total miles driven for this job, including the trip there and back. You can update it later.</small>
       </section>
@@ -743,7 +743,7 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
         <p><b>Job total</b><span>${Number(job.price || 0).toFixed(2)}</span></p>
         <p><b>Amount paid</b><span>${amountPaid.toFixed(2)}</span></p>
         <p><b>Still owed</b><strong>${remaining.toFixed(2)}</strong></p>
-        <label className="payment-input-label">Total amount received ($)<input type="number" min="0" max={Number(job.price || 0)} step="0.01" value={paidInput} onChange={event => { setPaidInput(event.target.value); setPaymentReceiptReady(false); }}/></label>
+        <label className="payment-input-label">Total amount received ($)<input type="number" min="0" max={Number(job.price || 0)} step="0.01" value={paidInput} onFocus={event => { if (event.target.value === '0') setPaidInput(''); }} onChange={event => { setPaidInput(event.target.value); setPaymentReceiptReady(false); }}/></label>
         <button className="primary payment-save" onClick={savePayment} disabled={savingPayment}>{savingPayment ? "Saving…" : "Save payment"}</button>
         {paymentReceiptReady && job.phone && <button className="secondary payment-save" onClick={sendPaymentReceipt}>Text payment receipt (optional)</button>}
         <small className="payment-help">Enter the total received so far. This does not change the job completion status. No message is sent unless you choose to text the receipt.</small>
