@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users, Route } from 'lucide-react';
+import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users, Route, MessageSquare } from 'lucide-react';
 import './styles.css';
 import { supabase } from './supabase';
 
@@ -149,6 +149,8 @@ function App({ onSignOut }) {
   const [loadingTips, setLoadingTips] = useState(true);
   const [payments, setPayments] = useState([]);
   const [loadingPayments, setLoadingPayments] = useState(true);
+  const [bookingMessages, setBookingMessages] = useState([]);
+  const [loadingMessages, setLoadingMessages] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -183,6 +185,19 @@ function App({ onSignOut }) {
       setLoadingBookings(false);
     };
     loadBookings();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function loadBookingMessages() {
+      const { data, error } = await supabase.from('booking_messages').select('*').order('created_at', { ascending: true });
+      if (!active) return;
+      if (error) setNotice('We could not load customer messages. Please refresh and try again.');
+      else setBookingMessages(data || []);
+      setLoadingMessages(false);
+    }
+    loadBookingMessages();
     return () => { active = false; };
   }, []);
 
@@ -232,6 +247,29 @@ function App({ onSignOut }) {
     loadExpenses();
     return () => { active = false; };
   }, []);
+
+  async function replyToBookingMessage(original, text) {
+    const cleanMessage = String(text || '').trim();
+    if (!cleanMessage) { setNotice('Enter a reply before sending.'); return false; }
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) { setNotice('Please sign in again before replying.'); return false; }
+    const { data, error } = await supabase.from('booking_messages').insert({
+      booking_id: original.booking_id,
+      proposal_id: original.proposal_id,
+      owner_id: user.id,
+      sender: 'owner',
+      message_type: 'owner_reply',
+      message: cleanMessage,
+      status: 'replied'
+    }).select().single();
+    if (error) { setNotice('We could not send that reply. Please try again.'); return false; }
+    const { error: updateError } = await supabase.from('booking_messages').update({ status: 'replied' }).eq('id', original.id);
+    if (updateError) setNotice('Your reply was sent, but the original message status could not be updated.');
+    setBookingMessages(current => [...current.map(item => item.id === original.id ? { ...item, status: 'replied' } : item), data].sort((a,b) => String(a.created_at).localeCompare(String(b.created_at))));
+    if (!updateError) setNotice('Reply saved to the conversation.');
+    setTimeout(() => setNotice(''), 3000);
+    return true;
+  }
 
   async function saveExpense(expense) {
     const { data: { user }, error: userError } = await supabase.auth.getUser();
@@ -308,6 +346,7 @@ function App({ onSignOut }) {
     { name: 'Dashboard', icon: LayoutDashboard },
     { name: 'Business Overview', icon: CircleDollarSign },
     { name: 'Bookings', icon: CalendarDays },
+    { name: 'Messages', icon: MessageSquare },
     { name: 'Calendar', icon: CalendarCheck },
     { name: 'Payments', icon: CircleDollarSign },
     { name: 'Mileage', icon: Route },
@@ -480,6 +519,7 @@ function App({ onSignOut }) {
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses}/>}
         {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Messages' && <MessagesPage messages={bookingMessages} jobs={jobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -492,6 +532,35 @@ function App({ onSignOut }) {
     {showForm && <BookingModal onClose={() => setShowForm(false)} onSave={addBooking}/>}
     {proposalJob && <ProposalModal job={proposalJob} onClose={() => setProposalJob(null)} onSend={details => createProposal(proposalJob, details)}/>}
   </div>;
+}
+
+function MessagesPage({ messages, jobs, loading, onReply, onView }) {
+  const [drafts, setDrafts] = useState({});
+  const [sending, setSending] = useState('');
+  const customerMessages = messages.filter(item => item.sender === 'customer');
+  const formatStamp = value => new Date(value).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const send = async item => {
+    setSending(item.id);
+    const ok = await onReply(item, drafts[item.id] || '');
+    setSending('');
+    if (ok) setDrafts(current => ({ ...current, [item.id]: '' }));
+  };
+  return <>
+    <PageHeading eyebrow="CUSTOMER COMMUNICATION" title="Messages" desc="Review customer feedback and keep proposal conversations together."/>
+    {loading ? <div className="empty">Loading customer messages…</div> : customerMessages.length ? <div className="payment-list">
+      {customerMessages.slice().reverse().map(item => {
+        const job = jobs.find(entry => entry.id === item.booking_id);
+        const replies = messages.filter(entry => entry.sender === 'owner' && entry.proposal_id === item.proposal_id && entry.created_at >= item.created_at);
+        return <section className="panel" key={item.id} style={{marginBottom:16}}>
+          <div className="panel-title"><div><h3>{job ? job.customer : 'Customer message'}</h3><p>{job ? job.service + ' · ' + (job.rawDate || job.date) : 'Booking details unavailable'} · {formatStamp(item.created_at)}</p></div><span className="service-mode">{item.status === 'new' ? 'New' : item.status === 'replied' ? 'Replied' : 'Reviewed'}</span></div>
+          <div className="proposal-review"><p><strong>{item.message_type === 'declined_feedback' ? 'Decline feedback' : 'Customer message'}</strong></p>{item.reason && <p><strong>Reason:</strong> {item.reason}</p>}<p>{item.message}</p></div>
+          {replies.map(reply => <div className="proposal-review" key={reply.id}><p><strong>Your reply · {formatStamp(reply.created_at)}</strong></p><p>{reply.message}</p></div>)}
+          <label>Reply to customer<textarea rows="3" maxLength="3000" value={drafts[item.id] || ''} onChange={event => setDrafts(current => ({ ...current, [item.id]: event.target.value }))} placeholder="Write a clear, helpful reply…"/></label>
+          <div className="modal-actions"><button type="button" className="secondary" onClick={() => job && onView(job.id)} disabled={!job}>View booking</button><button type="button" className="primary" onClick={() => send(item)} disabled={sending === item.id || !(drafts[item.id] || '').trim()}>{sending === item.id ? 'Saving…' : 'Save reply'}</button></div>
+        </section>;
+      })}
+    </div> : <div className="empty"><MessageSquare size={24}/><strong>No customer messages yet</strong><span>Feedback and change requests from proposal links will appear here.</span></div>}
+  </>;
 }
 
 function BusinessOverview({ jobs, payments, tips, expenses, loading }) {
