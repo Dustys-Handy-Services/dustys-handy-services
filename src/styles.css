@@ -145,3 +145,28 @@
 .completion-message-panel .details-action-buttons{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
 .completion-message-panel small{display:block;margin-top:10px;color:#66736b;line-height:1.45}
 @media(max-width:600px){.completion-message-panel .details-action-buttons button{flex:1 1 100%;justify-content:center}}
+
+
+/* Payment tracker */
+.payment-summary-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:22px 0 28px}
+.payment-summary-card{background:#fff;border:1px solid #e3e9e5;border-radius:14px;padding:20px;display:flex;flex-direction:column;gap:8px}
+.payment-summary-card span{font-size:13px;color:#68756d;font-weight:600}
+.payment-summary-card strong{font-size:28px;letter-spacing:-.6px;color:#24332a}
+.payment-summary-card small,.payment-help{font-size:12px;color:#718078;line-height:1.45}
+.payment-list{display:flex;flex-direction:column;gap:10px}
+.payment-row{width:100%;display:flex;align-items:center;gap:16px;text-align:left;padding:16px;background:#fff;border:1px solid #e4eae6;border-radius:12px;color:inherit;cursor:pointer}
+.payment-row:hover{border-color:#aab9af}
+.payment-row-main,.payment-row-balance{display:flex;flex-direction:column;gap:5px;min-width:0}
+.payment-row-main{flex:1}
+.payment-row-main strong,.payment-row-balance strong{font-size:14px}
+.payment-row-main small,.payment-row-balance small{font-size:12px;color:#718078}
+.payment-row-balance{text-align:right}
+.payment-status{display:inline-flex;align-items:center;width:max-content;padding:5px 9px;border-radius:20px;background:#eef1ef;color:#526057;font-size:12px;font-weight:700}
+.payment-status.unpaid{background:#fff1e8;color:#a44e20}
+.payment-status.partially-paid{background:#fff7dc;color:#886512}
+.payment-status.paid{background:#e8f5ec;color:#287244}
+.payment-input-label{display:flex;flex-direction:column;gap:7px;margin:14px 0 10px;font-size:13px;font-weight:600;color:#526057}
+.payment-input-label input{width:100%;padding:11px 12px;border:1px solid #d5ded8;border-radius:9px;font:inherit;color:#26332b;background:#fff}
+.payment-save{width:100%;justify-content:center}
+.payment-help{display:block;margin-top:10px}
+@media(max-width:700px){.payment-summary-grid{grid-template-columns:1fr;gap:10px}.payment-summary-card{padding:15px}.payment-summary-card strong{font-size:24px}.payment-row{align-items:flex-start;flex-wrap:wrap;gap:9px}.payment-row-main{flex-basis:55%}.payment-row-balance{margin-left:auto}.payment-row .calendar-open{margin-left:auto}.payment-status{font-size:11px}}
