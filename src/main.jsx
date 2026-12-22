@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users } from 'lucide-react';
+import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users, Route } from 'lucide-react';
 import './styles.css';
 import { supabase } from './supabase';
 
@@ -117,6 +117,7 @@ function mapDatabaseBooking(row) {
     type: row.booking_type === 'instant' ? 'Instant booking' : 'Approval required',
     price: Number(row.final_price ?? row.estimated_price ?? 0),
     amountPaid: Number(row.amount_paid || 0),
+    businessMiles: Number(row.business_miles || 0),
     originalPrice: Number(row.estimated_price ?? 0),
     notes: row.notes,
     photoPaths: Array.isArray(row.photo_paths) ? row.photo_paths : [],
@@ -180,6 +181,7 @@ function App({ onSignOut }) {
     { name: 'Bookings', icon: CalendarDays },
     { name: 'Calendar', icon: CalendarCheck },
     { name: 'Payments', icon: CircleDollarSign },
+    { name: 'Mileage', icon: Route },
     { name: 'Services', icon: Wrench },
     { name: 'Settings', icon: Settings }
   ];
@@ -204,6 +206,18 @@ function App({ onSignOut }) {
     if (error) { setNotice('We could not save that payment. Please try again.'); return false; }
     setJobs(current => current.map(item => item.id === id ? { ...item, amountPaid: paid } : item));
     setNotice('Payment updated.');
+    setTimeout(() => setNotice(''), 2600);
+    return true;
+  }
+
+  async function updateMileage(id, miles) {
+    const job = jobs.find(item => item.id === id);
+    if (!job) return false;
+    const value = Math.max(0, Number(miles) || 0);
+    const { error } = await supabase.from('bookings').update({ business_miles: value }).eq('id', id);
+    if (error) { setNotice('We could not save those miles. Please try again.'); return false; }
+    setJobs(current => current.map(item => item.id === id ? { ...item, businessMiles: value } : item));
+    setNotice('Business mileage saved.');
     setTimeout(() => setNotice(''), 2600);
     return true;
   }
@@ -319,9 +333,10 @@ function App({ onSignOut }) {
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
       </div>
@@ -476,7 +491,7 @@ function CalendarPage({ jobs, loading, onView }) {
   </div>;
 }
 
-function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onComplete, onNew, onAdjust, onPropose}) {
+function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onMileage, onComplete, onNew, onAdjust, onPropose}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
   const filters = [
@@ -493,7 +508,7 @@ function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBook
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = jobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onComplete={onComplete} onPropose={onPropose}/>;
+  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onComplete={onComplete} onPropose={onPropose}/>;
   return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
 
@@ -526,8 +541,10 @@ function PaymentsPage({ jobs, loading, onView }) {
     </div> : <Empty/>}
   </>;
 }
-function BookingDetails({job, onBack, onStatus, onPayment, onComplete, onPropose}) {
+function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onComplete, onPropose}) {
   const [showCompletionMessage, setShowCompletionMessage] = useState(false);
+  const [mileageInput, setMileageInput] = useState(String(job.businessMiles || 0));
+  const [savingMileage, setSavingMileage] = useState(false);
   const [paidInput, setPaidInput] = useState(String(job.amountPaid || 0));
   const [savingPayment, setSavingPayment] = useState(false);
   const [paymentReceiptReady, setPaymentReceiptReady] = useState(false);
@@ -537,6 +554,11 @@ function BookingDetails({job, onBack, onStatus, onPayment, onComplete, onPropose
   const amountPaid = Number(job.amountPaid || 0);
   const remaining = Math.max(0, Number(job.price || 0) - amountPaid);
   const paymentLabel = amountPaid <= 0 ? 'Unpaid' : remaining <= 0 ? 'Paid' : 'Partially paid';
+  const saveMileage = async () => {
+    setSavingMileage(true);
+    await onMileage(job.id, mileageInput);
+    setSavingMileage(false);
+  };
   const savePayment = async () => {
     setSavingPayment(true);
     const saved = await onPayment(job.id, paidInput);
@@ -558,6 +580,12 @@ function BookingDetails({job, onBack, onStatus, onPayment, onComplete, onPropose
     <div className="details-grid">
       <section className="panel details-panel"><h3>Appointment</h3><p><b>Service</b><span>{job.service}</span></p><p><b>Date</b><span>{job.rawDate || job.date}</span></p><p><b>Time</b><span>{job.time}</span></p><p><b>Duration</b><span>{job.duration ? job.duration + ' hours' : 'Quote required'}</span></p><p><b>Price</b><span>{job.price ? '$' + Number(job.price).toFixed(2) : 'Quote required'}</span></p><p><b>Booking type</b><span>{job.type}</span></p></section>
       <section className="panel details-panel"><h3>Customer contact</h3><p><b>Name</b><span>{job.customer}</span></p><p><b>Phone</b><span>{job.phone || 'Not provided'}</span></p><p><b>Email</b><span>{job.email || 'Not provided'}</span></p><p><b>Job address</b><span>{job.address || 'Not provided'}</span></p><div className="details-contact-actions">{job.phone && <><a className="secondary" href={'tel:' + job.phone}><Phone size={15}/> Call</a><a className="secondary" href={'sms:' + job.phone}>Text</a></>}</div></section>
+      <section className="panel details-panel"><h3>Business mileage</h3>
+        <p><b>Recorded miles</b><strong>{Number(job.businessMiles || 0).toLocaleString('en-US', {maximumFractionDigits:2})} mi</strong></p>
+        <label className="payment-input-label">Total round-trip business miles<input type="number" min="0" step="0.1" value={mileageInput} onChange={event => setMileageInput(event.target.value)} placeholder="Example: 24"/></label>
+        <button className="primary payment-save" onClick={saveMileage} disabled={savingMileage}>{savingMileage ? 'Saving…' : 'Save mileage'}</button>
+        <small className="payment-help">Enter the total miles driven for this job, including the trip there and back. You can update it later.</small>
+      </section>
       <section className="panel details-panel"><h3>Payment tracking</h3>
         <p><b>Payment status</b><span className={"payment-status " + paymentLabel.toLowerCase().replace(" ", "-")}>{paymentLabel}</span></p>
         <p><b>Job total</b><span>${Number(job.price || 0).toFixed(2)}</span></p>
@@ -575,6 +603,38 @@ function BookingDetails({job, onBack, onStatus, onPayment, onComplete, onPropose
 }
 
 function Empty() { return <div className="empty"><CalendarDays size={24}/><strong>No bookings here yet</strong><span>New appointments will show up here.</span></div>; }
+
+
+function MileagePage({ jobs, loading, onView }) {
+  const entries = jobs.filter(job => Number(job.businessMiles || 0) > 0).sort((a, b) => String(b.rawDate || '').localeCompare(String(a.rawDate || '')));
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const yearMiles = entries.filter(job => job.rawDate && new Date(job.rawDate + 'T00:00:00').getFullYear() === year).reduce((sum, job) => sum + Number(job.businessMiles || 0), 0);
+  const monthMiles = entries.filter(job => {
+    if (!job.rawDate) return false;
+    const date = new Date(job.rawDate + 'T00:00:00');
+    return date.getFullYear() === year && date.getMonth() === month;
+  }).reduce((sum, job) => sum + Number(job.businessMiles || 0), 0);
+  const allMiles = entries.reduce((sum, job) => sum + Number(job.businessMiles || 0), 0);
+  const formatMiles = value => value.toLocaleString('en-US', { maximumFractionDigits: 1 });
+  return <>
+    <PageHeading eyebrow="BUSINESS TRAVEL" title="Mileage" desc="A quick look at the business miles recorded for your jobs."/>
+    <div className="payment-summary-grid">
+      <div className="payment-summary-card"><span>This month</span><strong>{formatMiles(monthMiles)} mi</strong><small>Business miles this month</small></div>
+      <div className="payment-summary-card"><span>This year</span><strong>{formatMiles(yearMiles)} mi</strong><small>Business miles in {year}</small></div>
+      <div className="payment-summary-card"><span>All-time total</span><strong>{formatMiles(allMiles)} mi</strong><small>Across all recorded jobs</small></div>
+    </div>
+    <div className="section-head"><div><h2>Mileage by job</h2><p>Tap a job to review or correct its mileage.</p></div><span>{entries.length} {entries.length === 1 ? 'job' : 'jobs'}</span></div>
+    {loading ? <div className="empty">Loading mileage…</div> : entries.length ? <div className="payment-list">
+      {entries.map(job => <button type="button" className="payment-row" key={job.id} onClick={() => onView(job.id)}>
+        <span className="payment-row-main"><strong>{job.customer}</strong><small>{job.service} · {job.rawDate || job.date}</small></span>
+        <span className="payment-row-balance"><strong>{formatMiles(Number(job.businessMiles || 0))} mi</strong><small>{job.address || 'Job address not listed'}</small></span>
+        <span className="calendar-open">Details ›</span>
+      </button>)}
+    </div> : <div className="empty"><Route size={24}/><strong>No mileage recorded yet</strong><span>Open a booking, enter its round-trip miles, and save.</span></div>}
+  </>;
+}
 
 function Services() {
   return <><PageHeading eyebrow="WHAT YOU OFFER" title="Your services" desc="A starting list of services for your customers."/><div className="service-grid">{services.map((s,i) => <div className="service-card" key={s.name}><div className="service-symbol"><Wrench size={19}/></div><div className="service-info"><h3>{s.name}</h3><p>{s.detail}</p><strong>{s.price}</strong><small className="service-typical">{s.typical}</small></div><span className={s.mode === 'Instant booking' ? 'service-mode instant' : 'service-mode'}>{s.mode}</span></div>)}</div><div className="info-box"><strong>Pricing includes the first hour.</strong><p>Each service starts at $75 for the first hour. Additional time is billed in 30-minute increments at $25 each ($50 per hour). Customers can request more time; you'll confirm the job scope before approval. For example, grill assembly commonly takes 1.5–3 hours, estimated at $100–$175.</p></div></>;
