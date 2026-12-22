@@ -537,8 +537,16 @@ function App({ onSignOut }) {
 function MessagesPage({ messages, jobs, loading, onReply, onView }) {
   const [drafts, setDrafts] = useState({});
   const [sending, setSending] = useState('');
-  const customerMessages = messages.filter(item => item.sender === 'customer');
   const formatStamp = value => new Date(value).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  const threads = new Map();
+  messages.forEach(item => {
+    const key = item.proposal_id || item.booking_id;
+    if (!threads.has(key)) threads.set(key, []);
+    threads.get(key).push(item);
+  });
+  const threadList = Array.from(threads.entries()).map(([key, items]) => ({ key, items: items.sort((a,b) => String(a.created_at).localeCompare(String(b.created_at))) }))
+    .filter(thread => thread.items.some(item => item.sender === 'customer'))
+    .sort((a,b) => String(b.items[b.items.length - 1].created_at).localeCompare(String(a.items[a.items.length - 1].created_at)));
   const send = async item => {
     setSending(item.id);
     const ok = await onReply(item, drafts[item.id] || '');
@@ -547,16 +555,16 @@ function MessagesPage({ messages, jobs, loading, onReply, onView }) {
   };
   return <>
     <PageHeading eyebrow="CUSTOMER COMMUNICATION" title="Messages" desc="Review customer feedback and keep proposal conversations together."/>
-    {loading ? <div className="empty">Loading customer messages…</div> : customerMessages.length ? <div className="payment-list">
-      {customerMessages.slice().reverse().map(item => {
-        const job = jobs.find(entry => entry.id === item.booking_id);
-        const replies = messages.filter(entry => entry.sender === 'owner' && entry.proposal_id === item.proposal_id && entry.created_at >= item.created_at);
-        return <section className="panel" key={item.id} style={{marginBottom:16}}>
-          <div className="panel-title"><div><h3>{job ? job.customer : 'Customer message'}</h3><p>{job ? job.service + ' · ' + (job.rawDate || job.date) : 'Booking details unavailable'} · {formatStamp(item.created_at)}</p></div><span className="service-mode">{item.status === 'new' ? 'New' : item.status === 'replied' ? 'Replied' : 'Reviewed'}</span></div>
-          <div className="proposal-review"><p><strong>{item.message_type === 'declined_feedback' ? 'Decline feedback' : 'Customer message'}</strong></p>{item.reason && <p><strong>Reason:</strong> {item.reason}</p>}<p>{item.message}</p></div>
-          {replies.map(reply => <div className="proposal-review" key={reply.id}><p><strong>Your reply · {formatStamp(reply.created_at)}</strong></p><p>{reply.message}</p></div>)}
-          <label>Reply to customer<textarea rows="3" maxLength="3000" value={drafts[item.id] || ''} onChange={event => setDrafts(current => ({ ...current, [item.id]: event.target.value }))} placeholder="Write a clear, helpful reply…"/></label>
-          <div className="modal-actions"><button type="button" className="secondary" onClick={() => job && onView(job.id)} disabled={!job}>View booking</button><button type="button" className="primary" onClick={() => send(item)} disabled={sending === item.id || !(drafts[item.id] || '').trim()}>{sending === item.id ? 'Saving…' : 'Save reply'}</button></div>
+    {loading ? <div className="empty">Loading customer messages…</div> : threadList.length ? <div className="payment-list">
+      {threadList.map(thread => {
+        const items = thread.items;
+        const latestCustomerMessage = [...items].reverse().find(item => item.sender === 'customer');
+        const job = jobs.find(entry => entry.id === latestCustomerMessage.booking_id);
+        return <section className="panel" key={thread.key} style={{marginBottom:16}}>
+          <div className="panel-title"><div><h3>{job ? job.customer : 'Customer conversation'}</h3><p>{job ? job.service + ' · ' + (job.rawDate || job.date) : 'Booking details unavailable'} · {formatStamp(items[0].created_at)}</p></div><span className="service-mode">{latestCustomerMessage.status === 'new' ? 'New' : latestCustomerMessage.status === 'replied' ? 'Replied' : 'Reviewed'}</span></div>
+          {items.map(item => <div className="proposal-review" key={item.id}><p><strong>{item.sender === 'owner' ? 'You' : 'Customer'} · {formatStamp(item.created_at)}</strong></p>{item.reason && <p><strong>Reason:</strong> {item.reason}</p>}<p>{item.message}</p></div>)}
+          <label>Reply to customer<textarea rows="3" maxLength="3000" value={drafts[latestCustomerMessage.id] || ''} onChange={event => setDrafts(current => ({ ...current, [latestCustomerMessage.id]: event.target.value }))} placeholder="Write a clear, helpful reply…"/></label>
+          <div className="modal-actions"><button type="button" className="secondary" onClick={() => job && onView(job.id)} disabled={!job}>View booking</button><button type="button" className="primary" onClick={() => send(latestCustomerMessage)} disabled={sending === latestCustomerMessage.id || !(drafts[latestCustomerMessage.id] || '').trim()}>{sending === latestCustomerMessage.id ? 'Saving…' : 'Save reply'}</button></div>
         </section>;
       })}
     </div> : <div className="empty"><MessageSquare size={24}/><strong>No customer messages yet</strong><span>Feedback and change requests from proposal links will appear here.</span></div>}
