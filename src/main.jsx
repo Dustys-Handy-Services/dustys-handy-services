@@ -113,7 +113,7 @@ function mapDatabaseBooking(row) {
     rawTime: String(row.booking_time || '').slice(0, 5),
     address: row.address,
     duration: row.duration === 'quote' ? '' : Number(row.duration),
-    status: !row.status || ['pending', 'needs approval'].includes(String(row.status).trim().toLowerCase()) ? 'Needs approval' : String(row.status).trim().toLowerCase() === 'approved' ? 'Approved' : String(row.status).trim().toLowerCase() === 'declined' ? 'Declined' : row.status,
+    status: !row.status || ['pending', 'needs approval'].includes(String(row.status).trim().toLowerCase()) ? 'Needs approval' : String(row.status).trim().toLowerCase() === 'approved' ? 'Approved' : String(row.status).trim().toLowerCase() === 'declined' ? 'Declined' : String(row.status).trim().toLowerCase() === 'completed' ? 'Completed' : row.status,
     type: row.booking_type === 'instant' ? 'Instant booking' : 'Approval required',
     price: Number(row.final_price ?? row.estimated_price ?? 0),
     originalPrice: Number(row.estimated_price ?? 0),
@@ -177,6 +177,7 @@ function App({ onSignOut }) {
   const nav = [
     { name: 'Dashboard', icon: LayoutDashboard },
     { name: 'Bookings', icon: CalendarDays },
+    { name: 'Calendar', icon: CalendarCheck },
     { name: 'Services', icon: Wrench },
     { name: 'Settings', icon: Settings }
   ];
@@ -188,7 +189,7 @@ function App({ onSignOut }) {
       return;
     }
     setJobs(current => current.map(j => j.id === id ? { ...j, status } : j));
-    setNotice(status === 'Approved' ? 'Booking approved.' : 'Booking declined.');
+    setNotice(status === 'Approved' ? 'Booking approved.' : status === 'Completed' ? 'Job marked as completed.' : 'Booking declined.');
     setTimeout(() => setNotice(''), 2600);
   }
 
@@ -293,6 +294,7 @@ function App({ onSignOut }) {
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
       </div>
@@ -344,6 +346,109 @@ function JobRow({job, onStatus, onAdjust, onPropose, onView}) {
   return <div className="job-row-wrap"><div className="job-row"><div className="date-tile"><CalendarDays size={17}/><span>{job.date}</span></div><div className="job-main"><strong>{job.service}</strong><span>{job.customer} · {job.time}{job.duration ? ` · ${job.duration} hr` : ''}</span><small><MapPin size={12}/>{job.address}</small>{job.notes && <small className="job-notes">Job details: {job.notes}</small>}{job.photoUrls?.length > 0 && <div className="job-photo-links">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View photo {index+1}</a>)}</div>}</div><div className="job-price">{job.price ? `$ ${job.price}` : 'Estimate'}{adjusted > 0 && <small className="adjusted-label">Final price</small>}</div><div className={job.status === 'Declined' ? 'status declined' : pending || awaitingCustomer ? 'status pending' : 'status approved'}>{job.status}</div><div className="job-actions"><button className="adjust-link" onClick={() => onView(job.id)}>Details</button>{pending && <><button className="approve" onClick={() => onStatus(job.id, 'Approved')} title="Approve"><Check size={16}/></button><button className="decline" onClick={() => onStatus(job.id, 'Declined')} title="Decline"><X size={16}/></button></>}{(pending || awaitingCustomer) && <button className="adjust-link" onClick={() => onPropose(job)} title="Adjust booking and send to customer">Adjust &amp; Send</button>}</div></div>{job.proposalStatus && <div className="proposal-status">Revised offer: {job.proposalStatus === 'awaiting_customer' ? 'Waiting for customer response' : job.proposalStatus === 'accepted' ? 'Accepted by customer' : job.proposalStatus === 'declined' ? 'Declined by customer' : job.proposalStatus}</div>}{job.status === 'Approved' && originalPrice > 0 && <div className="adjustment-area">{adjusted > 0 && <div className="adjustment-summary">Original: ${originalPrice} · Adjustment: -${adjusted} · Final: ${job.price}{job.adjustmentReason ? ` · ${job.adjustmentReason}` : ''}</div>}<button className="adjust-link" onClick={() => setEditing(!editing)}>{adjusted > 0 ? 'Edit price adjustment' : 'Adjust final price / refund'}</button>{editing && <form className="adjust-form" onSubmit={submitAdjustment}><label>Adjustment amount<select value={amount} onChange={e=>setAmount(e.target.value)}><option value="25">30 minutes — $25</option><option value="50">1 hour — $50</option><option value="75">1.5 hours — $75</option><option value="custom">Custom amount</option></select></label>{amount === 'custom' && <label>Custom amount ($)<input type="number" min="0" max={originalPrice} step="0.01" value={customAmount} onChange={e=>setCustomAmount(e.target.value)} required/></label>}<label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} required/></label><div className="adjust-preview">Original ${originalPrice} − adjustment ${Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))} = final ${originalPrice-Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))}</div><div className="adjust-actions"><button type="button" className="secondary" onClick={()=>setEditing(false)}>Cancel</button><button type="submit" className="primary">Save adjustment</button></div><small>Records a price adjustment only. A real card refund requires payment processing to be connected.</small></form>}</div>}</div>;
 }
 
+
+function calendarDateKey(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function calendarStatus(job) {
+  if (job.status === 'Completed') return { label: 'Completed', className: 'completed' };
+  if (job.status === 'Declined' || job.proposalStatus === 'declined') return { label: 'Declined', className: 'declined' };
+  if (job.status === 'Awaiting customer approval' || job.proposalStatus === 'awaiting_customer') return { label: 'Awaiting customer', className: 'customer' };
+  if (job.status === 'Needs approval') return { label: 'Needs approval', className: 'pending' };
+  return { label: 'Approved', className: 'approved' };
+}
+
+function CalendarPage({ jobs, loading, onView }) {
+  const today = new Date();
+  const [selectedDate, setSelectedDate] = useState(calendarDateKey(today));
+  const [visibleMonth, setVisibleMonth] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
+  const [viewMode, setViewMode] = useState('month');
+
+  const selectedJobs = jobs.filter(job => job.rawDate === selectedDate);
+  const monthStart = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), 1);
+  const gridStart = new Date(monthStart);
+  gridStart.setDate(1 - monthStart.getDay());
+  const monthDays = Array.from({ length: 42 }, (_, index) => {
+    const date = new Date(gridStart);
+    date.setDate(gridStart.getDate() + index);
+    return date;
+  });
+  const selected = new Date(Number(selectedDate.slice(0, 4)), Number(selectedDate.slice(5, 7)) - 1, Number(selectedDate.slice(8, 10)));
+  const weekStart = new Date(selected);
+  weekStart.setDate(selected.getDate() - selected.getDay());
+  const weekDays = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(weekStart);
+    date.setDate(weekStart.getDate() + index);
+    return date;
+  });
+  const shownDays = viewMode === 'month' ? monthDays : weekDays;
+  const changePeriod = direction => {
+    if (viewMode === 'month') {
+      const next = new Date(visibleMonth.getFullYear(), visibleMonth.getMonth() + direction, 1);
+      setVisibleMonth(next);
+      setSelectedDate(calendarDateKey(next));
+    } else {
+      const next = new Date(selected);
+      next.setDate(selected.getDate() + direction * 7);
+      setSelectedDate(calendarDateKey(next));
+      setVisibleMonth(new Date(next.getFullYear(), next.getMonth(), 1));
+    }
+  };
+  const goToday = () => {
+    const now = new Date();
+    setSelectedDate(calendarDateKey(now));
+    setVisibleMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+  };
+  const heading = viewMode === 'month'
+    ? visibleMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+    : `Week of ${weekStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+
+  return <div className="calendar-page">
+    <PageHeading eyebrow="YOUR WORK SCHEDULE" title="Calendar" desc="Every booking, with a clear marker for its current stage."/>
+    <div className="calendar-toolbar">
+      <div className="calendar-period"><button className="calendar-arrow" onClick={() => changePeriod(-1)} aria-label="Previous period">‹</button><h2>{heading}</h2><button className="calendar-arrow" onClick={() => changePeriod(1)} aria-label="Next period">›</button></div>
+      <div className="calendar-view-controls"><button className="secondary" onClick={goToday}>Today</button><div className="calendar-toggle"><button className={viewMode === 'month' ? 'active' : ''} onClick={() => setViewMode('month')}>Month</button><button className={viewMode === 'week' ? 'active' : ''} onClick={() => setViewMode('week')}>Week</button></div></div>
+    </div>
+    <div className="calendar-legend">
+      <span><i className="calendar-dot pending"/>Needs approval</span>
+      <span><i className="calendar-dot approved"/>Approved</span>
+      <span><i className="calendar-dot customer"/>Awaiting customer</span>
+      <span><i className="calendar-dot declined"/>Declined</span>
+      <span><i className="calendar-dot completed"/>Completed</span>
+    </div>
+    <div className={viewMode === 'month' ? 'calendar-grid month-view' : 'calendar-grid week-view'}>
+      {['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(day => <div className="calendar-weekday" key={day}>{day}</div>)}
+      {shownDays.map(date => {
+        const key = calendarDateKey(date);
+        const dayJobs = jobs.filter(job => job.rawDate === key);
+        const inMonth = date.getMonth() === visibleMonth.getMonth();
+        return <button type="button" key={key} className={`calendar-day ${key === selectedDate ? 'selected' : ''} ${key === calendarDateKey(today) ? 'today' : ''} ${viewMode === 'month' && !inMonth ? 'outside-month' : ''}`} onClick={() => setSelectedDate(key)}>
+          <span className="calendar-day-number">{date.getDate()}</span>
+          {dayJobs.length > 0 && <span className="calendar-day-count">{dayJobs.length} {dayJobs.length === 1 ? 'job' : 'jobs'}</span>}
+          <span className="calendar-day-dots">{Array.from(new Set(dayJobs.map(job => calendarStatus(job).className))).slice(0, 5).map(status => <i key={status} className={`calendar-dot ${status}`}/>)}</span>
+          {viewMode === 'week' && dayJobs.slice(0, 2).map(job => <span key={job.id} className={`calendar-week-job ${calendarStatus(job).className}`}>{job.time} · {job.customer}</span>)}
+        </button>;
+      })}
+    </div>
+    <section className="calendar-day-detail">
+      <div className="calendar-day-heading"><div><div className="eyebrow">DAILY SCHEDULE</div><h2>{selected.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</h2></div><span>{selectedJobs.length} {selectedJobs.length === 1 ? 'booking' : 'bookings'}</span></div>
+      {loading ? <div className="empty">Loading your schedule…</div> : selectedJobs.length ? <div className="calendar-appointments">{selectedJobs.slice().sort((a,b) => String(a.rawTime || '').localeCompare(String(b.rawTime || ''))).map(job => {
+        const stage = calendarStatus(job);
+        return <button type="button" key={job.id} className="calendar-appointment" onClick={() => onView(job.id)}>
+          <i className={`calendar-dot ${stage.className}`}/>
+          <span className="calendar-appointment-main"><strong>{job.time} · {job.customer}</strong><small>{job.service}{job.address ? ` · ${job.address}` : ''}</small></span>
+          <span className={`calendar-stage ${stage.className}`}>{stage.label}</span>
+          <span className="calendar-open">Details ›</span>
+        </button>;
+      })}</div> : <div className="calendar-empty"><CalendarDays size={22}/><strong>No bookings on this date</strong><span>Choose another date to see its appointments.</span></div>}
+    </section>
+  </div>;
+}
+
 function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onNew, onAdjust, onPropose}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
@@ -355,7 +460,8 @@ function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBook
     { label: 'Approved', count: jobs.filter(j => j.status === 'Approved').length, test: j => j.status === 'Approved' },
     { label: 'Declined', count: jobs.filter(j => j.status === 'Declined').length, test: j => j.status === 'Declined' },
     { label: 'Revised accepted', count: jobs.filter(j => j.proposalStatus === 'accepted').length, test: j => j.proposalStatus === 'accepted' },
-    { label: 'Revised declined', count: jobs.filter(j => j.proposalStatus === 'declined').length, test: j => j.proposalStatus === 'declined' }
+    { label: 'Revised declined', count: jobs.filter(j => j.proposalStatus === 'declined').length, test: j => j.proposalStatus === 'declined' },
+    { label: 'Completed', count: jobs.filter(j => j.status === 'Completed').length, test: j => j.status === 'Completed' }
   ];
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = jobs.filter(activeFilter.test);
@@ -377,7 +483,7 @@ function BookingDetails({job, onBack, onStatus, onPropose}) {
       <section className="panel details-panel"><h3>Customer contact</h3><p><b>Name</b><span>{job.customer}</span></p><p><b>Phone</b><span>{job.phone || 'Not provided'}</span></p><p><b>Email</b><span>{job.email || 'Not provided'}</span></p><p><b>Job address</b><span>{job.address || 'Not provided'}</span></p><div className="details-contact-actions">{job.phone && <><a className="secondary" href={'tel:' + job.phone}><Phone size={15}/> Call</a><a className="secondary" href={'sms:' + job.phone}>Text</a></>}</div></section>
       <section className="panel details-panel details-wide"><h3>Job details</h3><p className="details-notes">{job.notes || 'No additional job details provided.'}</p>{job.photoUrls?.length > 0 && <div className="details-photos">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View attached photo {index+1}</a>)}</div>}</section>
     </div>
-    <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised offer</button>}</div></div>
+    <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised offer</button>}{job.status === 'Approved' && <button className="primary" onClick={() => onStatus(job.id,'Completed')}><Check size={16}/> Mark job completed</button>}</div></div>
   </div>;
 }
 
