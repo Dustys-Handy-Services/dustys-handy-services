@@ -519,14 +519,14 @@ function BusinessOverview({ jobs, payments, tips, expenses, loading }) {
     {loading ? <div className="empty">Loading business totals…</div> : <>
       {periods.map(period => {
         const rows = [
-          {label:'Earned service income',value:earned(period.key),note:'Completed jobs'},
+          {label:'Earned service income',value:earned(period.key),note:'Completed jobs by scheduled date'},
           {label:'Payments received',value:received(period.key),note:'Actual customer payments'},
           {label:'Tips',value:tipIncome(period.key),note:'Tracked separately'},
           {label:'Expenses',value:costs(period.key),note:'Recorded business costs'},
           {label:'Net cash profit',value:received(period.key) + tipIncome(period.key) - costs(period.key),note:'Payments + tips − expenses'}
         ];
         return <section className="panel" key={period.key} style={{marginBottom:16}}>
-          <div className="panel-title"><div><h3>{period.label}</h3><p>{period.key === 'all' ? 'All recorded activity, including historical payments without dates.' : 'Based on recorded transaction dates.'}</p></div></div>
+          <div className="panel-title"><div><h3>{period.label}</h3><p>{period.key === 'all' ? 'All recorded activity, including historical payments without dates.' : 'Payments, tips, and expenses use their recorded dates; completed work uses the scheduled job date.'}</p></div></div>
           <div className="payment-summary-grid">{rows.map(row => <div className="payment-summary-card" key={row.label}><span>{row.label}</span><strong>{money(row.value)}</strong><small>{row.note}</small></div>)}</div>
         </section>;
       })}
