@@ -530,13 +530,27 @@ function BookingDetails({job, onBack, onStatus, onPayment, onComplete, onPropose
   const [showCompletionMessage, setShowCompletionMessage] = useState(false);
   const [paidInput, setPaidInput] = useState(String(job.amountPaid || 0));
   const [savingPayment, setSavingPayment] = useState(false);
+  const [paymentReceiptReady, setPaymentReceiptReady] = useState(false);
   const [completionMessage, setCompletionMessage] = useState("Hi " + job.customer + ", thanks for choosing Dusty's Handy Services! Your " + job.service + " has been completed. Final total: $" + Number(job.price || 0).toFixed(2) + ". We appreciate your business and hope to help you again!");
   const pending = job.status === 'Needs approval';
   const awaiting = job.status === 'Awaiting customer approval';
   const amountPaid = Number(job.amountPaid || 0);
   const remaining = Math.max(0, Number(job.price || 0) - amountPaid);
   const paymentLabel = amountPaid <= 0 ? 'Unpaid' : remaining <= 0 ? 'Paid' : 'Partially paid';
-  const savePayment = async () => { setSavingPayment(true); await onPayment(job.id, paidInput); setSavingPayment(false); };
+  const savePayment = async () => {
+    setSavingPayment(true);
+    const saved = await onPayment(job.id, paidInput);
+    setSavingPayment(false);
+    setPaymentReceiptReady(Boolean(saved));
+  };
+  const sendPaymentReceipt = () => {
+    if (!job.phone) return;
+    const paid = Math.min(Number(job.price || 0), Math.max(0, Number(paidInput) || 0));
+    const balance = Math.max(0, Number(job.price || 0) - paid);
+    const message = "Hi " + job.customer + ", thanks! We received $" + paid.toFixed(2) + " for your " + job.service + ". Remaining balance: $" + balance.toFixed(2) + ". - Dusty's Handy Services";
+    const phone = String(job.phone).replace(/[^+\\d]/g, '');
+    window.location.href = 'sms:' + phone + '?&body=' + encodeURIComponent(message);
+  };
   return <div className="booking-details">
     <button className="text-button back-to-bookings" onClick={onBack}>‹ Back to bookings</button>
     <PageHeading eyebrow="BOOKING DETAILS" title={job.customer || 'Customer booking'} desc={job.service}/>
@@ -549,9 +563,10 @@ function BookingDetails({job, onBack, onStatus, onPayment, onComplete, onPropose
         <p><b>Job total</b><span>${Number(job.price || 0).toFixed(2)}</span></p>
         <p><b>Amount paid</b><span>${amountPaid.toFixed(2)}</span></p>
         <p><b>Still owed</b><strong>${remaining.toFixed(2)}</strong></p>
-        <label className="payment-input-label">Total amount received ($)<input type="number" min="0" max={Number(job.price || 0)} step="0.01" value={paidInput} onChange={event => setPaidInput(event.target.value)}/></label>
+        <label className="payment-input-label">Total amount received ($)<input type="number" min="0" max={Number(job.price || 0)} step="0.01" value={paidInput} onChange={event => { setPaidInput(event.target.value); setPaymentReceiptReady(false); }}/></label>
         <button className="primary payment-save" onClick={savePayment} disabled={savingPayment}>{savingPayment ? "Saving…" : "Save payment"}</button>
-        <small className="payment-help">Enter the total received so far. This does not change the job completion status.</small>
+        {paymentReceiptReady && job.phone && <button className="secondary payment-save" onClick={sendPaymentReceipt}>Text payment receipt (optional)</button>}
+        <small className="payment-help">Enter the total received so far. This does not change the job completion status. No message is sent unless you choose to text the receipt.</small>
       </section>
       <section className="panel details-panel details-wide"><h3>Job details</h3><p className="details-notes">{job.notes || 'No additional job details provided.'}</p>{job.photoUrls?.length > 0 && <div className="details-photos">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View attached photo {index+1}</a>)}</div>}</section>
     </div>
