@@ -186,11 +186,23 @@ function App({ onSignOut }) {
     const { error } = await supabase.from('bookings').update({ status }).eq('id', id);
     if (error) {
       setNotice('We could not update that booking. Please try again.');
-      return;
+      return false;
     }
     setJobs(current => current.map(j => j.id === id ? { ...j, status } : j));
     setNotice(status === 'Approved' ? 'Booking approved.' : status === 'Completed' ? 'Job marked as completed.' : 'Booking declined.');
     setTimeout(() => setNotice(''), 2600);
+    return true;
+  }
+
+  async function completeBooking(id, message) {
+    const job = jobs.find(item => item.id === id);
+    const saved = await changeStatus(id, 'Completed');
+    if (saved && job && job.phone) {
+      const phone = String(job.phone).replace(/[^+\d]/g, '');
+      window.location.href = 'sms:' + phone + '?&body=' + encodeURIComponent(message);
+    } else if (saved) {
+      setNotice('Job marked completed. No customer phone number is saved for texting.');
+    }
   }
 
   function applyAdjustment(id, amount, reason) {
@@ -293,7 +305,7 @@ function App({ onSignOut }) {
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
@@ -449,7 +461,7 @@ function CalendarPage({ jobs, loading, onView }) {
   </div>;
 }
 
-function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onNew, onAdjust, onPropose}) {
+function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onComplete, onNew, onAdjust, onPropose}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
   const filters = [
@@ -466,12 +478,14 @@ function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBook
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = jobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPropose={onPropose}/>;
+  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onComplete={onComplete} onPropose={onPropose}/>;
   return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
 
 
-function BookingDetails({job, onBack, onStatus, onPropose}) {
+function BookingDetails({job, onBack, onStatus, onComplete, onPropose}) {
+  const [showCompletionMessage, setShowCompletionMessage] = useState(false);
+  const [completionMessage, setCompletionMessage] = useState("Hi " + job.customer + ", thanks for choosing Dusty's Handy Services! Your " + job.service + " has been completed. Final total: $" + Number(job.price || 0).toFixed(2) + ". We appreciate your business and hope to help you again!");
   const pending = job.status === 'Needs approval';
   const awaiting = job.status === 'Awaiting customer approval';
   return <div className="booking-details">
@@ -483,7 +497,7 @@ function BookingDetails({job, onBack, onStatus, onPropose}) {
       <section className="panel details-panel"><h3>Customer contact</h3><p><b>Name</b><span>{job.customer}</span></p><p><b>Phone</b><span>{job.phone || 'Not provided'}</span></p><p><b>Email</b><span>{job.email || 'Not provided'}</span></p><p><b>Job address</b><span>{job.address || 'Not provided'}</span></p><div className="details-contact-actions">{job.phone && <><a className="secondary" href={'tel:' + job.phone}><Phone size={15}/> Call</a><a className="secondary" href={'sms:' + job.phone}>Text</a></>}</div></section>
       <section className="panel details-panel details-wide"><h3>Job details</h3><p className="details-notes">{job.notes || 'No additional job details provided.'}</p>{job.photoUrls?.length > 0 && <div className="details-photos">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View attached photo {index+1}</a>)}</div>}</section>
     </div>
-    <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised offer</button>}{job.status === 'Approved' && <button className="primary" onClick={() => onStatus(job.id,'Completed')}><Check size={16}/> Mark job completed</button>}</div></div>
+    <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised offer</button>}{job.status === 'Approved' && !showCompletionMessage && <button className="primary" onClick={() => setShowCompletionMessage(true)}><Check size={16}/> Mark job completed</button>}</div>{showCompletionMessage && <div className="completion-message-panel"><h3>Thank the customer</h3><p>Review or personalize this text before opening Messages.</p><textarea rows="5" value={completionMessage} onChange={event => setCompletionMessage(event.target.value)}/><div className="details-action-buttons"><button className="secondary" onClick={() => setShowCompletionMessage(false)}>Cancel</button><button className="primary" onClick={() => onComplete(job.id, completionMessage)}><Check size={16}/> Mark completed &amp; open text</button></div><small>Messages will open with this text ready. You’ll review it and tap Send.</small></div>}</div>
   </div>;
 }
 
