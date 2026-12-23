@@ -1500,6 +1500,12 @@ function CustomerBooking() {
   const [services, setServices] = useState(defaultServiceCatalog);
   useEffect(() => { let active = true; supabase.from('business_services').select('category,name,detail,typical').eq('active', true).order('sort_order').then(({data}) => { if (active && data?.length) setServices(data); }); return () => { active = false; }; }, []);
   const [form, setForm] = useState({ customer: '', phone: '', email: '', service: 'Grill assembly', date: '', time: '', street: '', city: '', state: '', zip: '', duration: '1', notes: '' });
+  useEffect(() => {
+    if (services.length && !services.some(service => service.name === form.service)) {
+      setForm(current => ({ ...current, service: services[0].name }));
+    }
+  }, [services, form.service]);
+  const selectedService = services.find(service => service.name === form.service);
   const [photos, setPhotos] = useState([]);
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -1573,7 +1579,7 @@ function CustomerBooking() {
       {submitted ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>Thanks, {form.customer}!</h2><p>Your request has been sent to Dusty's Handy Services. It is not confirmed yet; Dusty will review it and contact you to confirm availability and details.</p><button className="primary" onClick={() => setSubmitted(false)}>Back to booking form</button></div> :
       <form className={`customer-form${validationAttempted ? ' validation-attempted' : ''}`} onSubmit={submit} noValidate>
         <div className="customer-form-heading"><div><h2>Request an appointment</h2><p>Fill in the details below to get started.</p></div><span className="service-mode">Owner approval required</span></div>
-        <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{Array.from(new Set(services.map(s => s.category))).map(category => <optgroup key={category} label={category}>{services.filter(s => s.category === category).map(service => <option key={service.name} value={service.name}>{service.name}</option>)}</optgroup>)}</select><small className="customer-typical">{services.find(s=>s.name === form.service)?.typical}</small></label>
+        <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{Array.from(new Set(services.map(s => s.category))).map(category => <optgroup key={category} label={category}>{services.filter(s => s.category === category).map(service => <option key={service.name} value={service.name}>{service.name}{service.detail ? ' — ' + service.detail : ''}</option>)}</optgroup>)}</select>{selectedService && <div className="customer-service-details"><strong>{selectedService.name}</strong>{selectedService.detail && <p>{selectedService.detail}</p>}{selectedService.typical && <small>{selectedService.typical}</small>}</div>}</label>
         <div className="customer-grid"><label>Your name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Full name"/></label><label>Phone number<input required type="tel" value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Best number to reach you"/></label></div>
         <label>Email address <span className="optional">(optional)</span><input type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com"/></label>
         <label>Street address<input required autoComplete="street-address" value={form.street} onChange={e=>update('street',e.target.value)} placeholder="House number and street name"/></label>
