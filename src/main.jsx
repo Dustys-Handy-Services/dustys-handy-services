@@ -1597,7 +1597,7 @@ function InventoryPage({ items, loading, onSave }) {
     setRestocking(false);
     if(ok){setRestockItem(null);setRestockAmount('');setForm(blank);setScanMessage('Stock updated successfully.');}
   };
-  const money=value=>'
+  const money=value=>`${Number(value||0).toFixed(2)}`;
   const activeItems=items.filter(item=>item.active!==false);
   const inventoryValue=activeItems.reduce((sum,item)=>sum+Number(item.purchase_cost||0)*Number(item.quantity_on_hand||0),0);
   return <>
