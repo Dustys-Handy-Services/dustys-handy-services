@@ -1223,8 +1223,8 @@ function CustomerProposal() {
     const start = new Date(`${proposal.date}T${String(proposal.time || '').slice(0, 5)}:00`);
     if (Number.isNaN(start.getTime())) return '';
     const end = new Date(start.getTime() + Number(proposal.duration) * 60 * 60 * 1000);
-    const googleDate = value => value.toISOString().replace(/[-:]/g, '').replace(/\\.\\d{3}/, '');
-    const details = [proposal.notes].filter(Boolean).join('\\n\\n');
+    const googleDate = value => value.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+    const details = [proposal.notes].filter(Boolean).join('\n\n');
     const params = new URLSearchParams({
       action: 'TEMPLATE',
       text: `${proposal.service} - Dusty's Handy Services`,
@@ -1296,7 +1296,7 @@ function CustomerProposal() {
     <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><span>BOOKING UPDATE</span></header>
     <main className="customer-content">
       <div className="customer-hero"><div className="eyebrow">DUSTY'S HANDY SERVICES</div><h1>Review your updated booking.</h1><p>Please check the proposed details below and let us know if they work for you.</p></div>
-      {loading ? <div className="customer-success">Loading your booking update…</div> : responded ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>{message}</h2><p>{accepted ? 'Your revised booking is confirmed. Thank you for choosing Dusty\\'s Handy Services!' : 'Dusty has been notified of your response. Thank you for getting back to us.'}</p>
+      {loading ? <div className="customer-success">Loading your booking update…</div> : responded ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>{message}</h2><p>{accepted ? 'Your revised booking is confirmed. Thank you for choosing Dusty\'s Handy Services!' : 'Dusty has been notified of your response. Thank you for getting back to us.'}</p>
         {accepted && proposal && <div className="proposal-review">
           <h3>Confirmed job details</h3>
           <p><strong>Service:</strong> {proposal.service}</p>
