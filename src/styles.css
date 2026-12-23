@@ -248,3 +248,12 @@
  .inventory-detail .payment-summary-card:last-child{grid-column:1/-1}
  .inventory-tabs button{padding:8px 11px;font-size:11px}
 }
+
+/* Collapsible Business navigation */
+.business-nav{width:100%;font-weight:700;color:#d1dbd3}
+.business-nav>span{flex:1}
+.business-chevron{margin-left:auto;transition:transform .18s ease;opacity:.8}
+.business-chevron.expanded{transform:rotate(180deg)}
+.business-subnav{display:grid;gap:3px;margin:1px 0 7px 13px;padding-left:10px;border-left:1px solid #405248}
+.subnav-item{padding:10px 10px 10px 12px;font-size:12px;gap:10px}
+.subnav-item svg{opacity:.85}
