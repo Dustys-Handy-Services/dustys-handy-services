@@ -1213,11 +1213,26 @@ function CustomerProposal() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [responded, setResponded] = useState(false);
+  const [accepted, setAccepted] = useState(false);
   const [mode, setMode] = useState('');
   const [reason, setReason] = useState('');
   const [comments, setComments] = useState('');
   const [requestMessage, setRequestMessage] = useState('');
   const endpoint = 'https://grxrmhfrlurrimhfaxwu.supabase.co/functions/v1/Booking-response';
+  const calendarUrl = proposal && proposal.duration !== 'quote' && Number(proposal.duration) > 0 ? (() => {
+    const start = new Date(`${proposal.date}T${String(proposal.time || '').slice(0, 5)}:00`);
+    if (Number.isNaN(start.getTime())) return '';
+    const end = new Date(start.getTime() + Number(proposal.duration) * 60 * 60 * 1000);
+    const googleDate = value => value.toISOString().replace(/[-:]/g, '').replace(/\\.\\d{3}/, '');
+    const details = [proposal.notes].filter(Boolean).join('\\n\\n');
+    const params = new URLSearchParams({
+      action: 'TEMPLATE',
+      text: `${proposal.service} - Dusty's Handy Services`,
+      dates: `${googleDate(start)}/${googleDate(end)}`,
+      details
+    });
+    return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  })() : '';
 
   useEffect(() => {
     let active = true;
@@ -1266,8 +1281,9 @@ function CustomerProposal() {
         setRequestMessage('');
         setMode('');
       } else {
+        setAccepted(answer === 'accepted');
         setResponded(true);
-        setProposal(null);
+        if (answer !== 'accepted') setProposal(null);
       }
     } catch (error) {
       setMessage(error.message);
@@ -1280,7 +1296,19 @@ function CustomerProposal() {
     <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><span>BOOKING UPDATE</span></header>
     <main className="customer-content">
       <div className="customer-hero"><div className="eyebrow">DUSTY'S HANDY SERVICES</div><h1>Review your updated booking.</h1><p>Please check the proposed details below and let us know if they work for you.</p></div>
-      {loading ? <div className="customer-success">Loading your booking update…</div> : responded ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>{message}</h2><p>{message.includes('accepted') ? 'Your revised booking is confirmed. Thank you for choosing Dusty\'s Handy Services!' : 'Dusty has been notified of your response. Thank you for getting back to us.'}</p></div> : proposal ? <div className="customer-success">
+      {loading ? <div className="customer-success">Loading your booking update…</div> : responded ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>{message}</h2><p>{accepted ? 'Your revised booking is confirmed. Thank you for choosing Dusty\\'s Handy Services!' : 'Dusty has been notified of your response. Thank you for getting back to us.'}</p>
+        {accepted && proposal && <div className="proposal-review">
+          <h3>Confirmed job details</h3>
+          <p><strong>Service:</strong> {proposal.service}</p>
+          <p><strong>Date:</strong> {new Date(`${proposal.date}T12:00:00`).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</p>
+          <p><strong>Time:</strong> {formatBookingTime(proposal.time)}</p>
+          <p><strong>Estimated duration:</strong> {proposal.duration === 'quote' ? 'Quote required' : `${proposal.duration} hours`}</p>
+          <p><strong>Agreed price:</strong> ${Number(proposal.price).toFixed(2)}</p>
+          {proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}
+          {calendarUrl ? <p><a className="primary" href={calendarUrl} target="_blank" rel="noreferrer">Add to Google Calendar</a></p> : <p className="customer-disclaimer">Dusty will confirm the scheduling details for this quote-required job.</p>}
+          <p className="customer-disclaimer">You can take a screenshot of these details for your records.</p>
+        </div>}
+      </div> : proposal ? <div className="customer-success">
         <h2>{proposal.service}</h2>
         <div className="proposal-review"><p><strong>Date:</strong> {new Date(`${proposal.date}T12:00:00`).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Time:</strong> {formatBookingTime(proposal.time)}</p><p><strong>Estimated duration:</strong> {proposal.duration === 'quote' ? 'Quote required' : `${proposal.duration} hours`}</p><p><strong>Proposed price:</strong> ${Number(proposal.price).toFixed(2)}</p>{proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}</div>
         <p>Accepting confirms these revised booking details. If something does not work, you can decline with a reason or ask Dusty a question without declining.</p>
