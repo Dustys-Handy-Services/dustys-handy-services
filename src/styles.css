@@ -191,3 +191,7 @@
   outline: 2px solid rgba(201,75,69,.22);
   outline-offset: 1px;
 }
+
+
+/* Keep both calendar action links visually consistent with their buttons */
+.calendar-actions .primary{text-decoration:none}
