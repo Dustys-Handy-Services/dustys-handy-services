@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users, Route, MessageSquare, Package } from 'lucide-react';
+import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users, Route, MessageSquare, Package, ScanLine } from 'lucide-react';
 import './styles.css';
 import { supabase } from './supabase';
 
@@ -266,7 +266,7 @@ function App({ onSignOut }) {
   async function saveInventoryItem(item) {
     const { data: { user }, error: userError } = await supabase.auth.getUser();
     if (userError || !user) { setNotice('Please sign in again before saving inventory.'); return false; }
-    const payload = { owner_id:user.id, name:String(item.name || '').trim(), description:String(item.description || '').trim() || null, purchase_cost:Number(item.purchase_cost || 0), selling_price:Number(item.selling_price || 0), quantity_on_hand:Number(item.quantity_on_hand || 0), reorder_level:Number(item.reorder_level || 0), updated_at:new Date().toISOString() };
+    const payload = { owner_id:user.id, name:String(item.name || '').trim(), description:String(item.description || '').trim() || null, purchase_cost:Number(item.purchase_cost || 0), selling_price:Number(item.selling_price || 0), quantity_on_hand:Number(item.quantity_on_hand || 0), reorder_level:Number(item.reorder_level || 0), barcode:String(item.barcode || '').trim() || null, updated_at:new Date().toISOString() };
     if (!payload.name || [payload.purchase_cost,payload.selling_price,payload.quantity_on_hand,payload.reorder_level].some(value => !Number.isFinite(value) || value < 0)) { setNotice('Enter an item name and valid non-negative amounts.'); return false; }
     const query = item.id ? supabase.from('inventory_items').update(payload).eq('id',item.id).select().single() : supabase.from('inventory_items').insert(payload).select().single();
     const { data, error } = await query;
@@ -1480,22 +1480,82 @@ function PasswordRecovery() {
 
 
 function InventoryPage({ items, loading, onSave }) {
-  const blank={name:'',description:'',purchase_cost:'',selling_price:'',quantity_on_hand:'',reorder_level:''};
+  const blank={name:'',description:'',purchase_cost:'',selling_price:'',quantity_on_hand:'',reorder_level:'',barcode:''};
   const [form,setForm]=useState(blank);
   const [saving,setSaving]=useState(false);
   const [editingId,setEditingId]=useState(null);
+  const [scanOpen,setScanOpen]=useState(false);
+  const [scanMessage,setScanMessage]=useState('');
+  const videoRef=useRef(null);
+  const scanControlsRef=useRef(null);
   const update=(key,value)=>setForm(current=>({...current,[key]:value}));
+  const handleBarcode=async code=>{
+    const clean=String(code||'').trim();
+    if(!clean) return;
+    const existing=items.find(item=>String(item.barcode||'')===clean);
+    if(existing){
+      setEditingId(existing.id);
+      setForm({name:existing.name||'',description:existing.description||'',purchase_cost:String(existing.purchase_cost??0),selling_price:String(existing.selling_price??0),quantity_on_hand:String(existing.quantity_on_hand??0),reorder_level:String(existing.reorder_level??0),barcode:clean});
+      setScanMessage('This barcode is already in your inventory. The existing item is loaded for editing.');
+      return;
+    }
+    setForm(current=>({...current,barcode:clean}));
+    setScanMessage('Barcode scanned. Looking up product information…');
+    try{
+      const response=await fetch('https://api.upcitemdb.com/prod/trial/lookup?upc='+encodeURIComponent(clean),{headers:{Accept:'application/json'}});
+      if(!response.ok) throw new Error('Lookup unavailable');
+      const result=await response.json();
+      const product=result?.items?.[0];
+      if(product){
+        setForm(current=>({...current,barcode:clean,name:current.name||product.title||'',description:current.description||[product.brand,product.description].filter(Boolean).join(' — ')}));
+        setScanMessage('Product found. Check the details, then enter your cost, customer price, and quantity.');
+      }else{
+        setScanMessage('Barcode saved, but no product listing was found. You can enter the name and description yourself.');
+      }
+    }catch(error){
+      setScanMessage('Barcode scanned and saved. Product lookup was unavailable, so you can enter the product details manually.');
+    }
+  };
+  useEffect(()=>{
+    if(!scanOpen) return;
+    let cancelled=false;
+    const start=async()=>{
+      try{
+        const ZX=window.ZXingBrowser;
+        if(!ZX?.BrowserMultiFormatReader) throw new Error('Scanner library unavailable');
+        const reader=new ZX.BrowserMultiFormatReader();
+        const controls=await reader.decodeFromVideoDevice(undefined,videoRef.current,(result,error,activeControls)=>{
+          if(result&&!cancelled){
+            cancelled=true;
+            activeControls?.stop();
+            setScanOpen(false);
+            handleBarcode(result.getText());
+          }
+        });
+        if(cancelled) controls?.stop();
+        else scanControlsRef.current=controls;
+      }catch(error){
+        if(!cancelled) setScanMessage('Camera could not start. Allow camera access in Safari and try again, or enter the barcode manually.');
+      }
+    };
+    start();
+    return ()=>{
+      cancelled=true;
+      scanControlsRef.current?.stop();
+      scanControlsRef.current=null;
+    };
+  },[scanOpen]);
   const submit=async event=>{
     event.preventDefault();
     if(!form.name.trim()) return;
     setSaving(true);
     const ok=await onSave({...form,id:editingId,purchase_cost:Number(form.purchase_cost||0),selling_price:Number(form.selling_price||0),quantity_on_hand:Number(form.quantity_on_hand||0),reorder_level:Number(form.reorder_level||0)});
     setSaving(false);
-    if(ok){setForm(blank);setEditingId(null);}
+    if(ok){setForm(blank);setEditingId(null);setScanMessage('');}
   };
   const edit=item=>{
     setEditingId(item.id);
-    setForm({name:item.name||'',description:item.description||'',purchase_cost:String(item.purchase_cost??0),selling_price:String(item.selling_price??0),quantity_on_hand:String(item.quantity_on_hand??0),reorder_level:String(item.reorder_level??0)});
+    setForm({name:item.name||'',description:item.description||'',purchase_cost:String(item.purchase_cost??0),selling_price:String(item.selling_price??0),quantity_on_hand:String(item.quantity_on_hand??0),reorder_level:String(item.reorder_level??0),barcode:item.barcode||''});
     window.scrollTo({top:0,behavior:'smooth'});
   };
   const money=value=>'$'+Number(value||0).toFixed(2);
@@ -1510,8 +1570,16 @@ function InventoryPage({ items, loading, onSave }) {
     </div>
     <form className="panel expense-form" onSubmit={submit}>
       <div className="panel-title"><div><h3>{editingId?'Update inventory item':'Add an inventory item'}</h3><p>Add it once here, then we can make it selectable directly from a job.</p></div></div>
+      <button type="button" className="secondary" onClick={()=>{setScanMessage('');setScanOpen(true);}}><ScanLine size={17}/> Scan product barcode</button>
+      {scanOpen&&<div style={{marginTop:12,padding:12,border:'1px solid #dce5df',borderRadius:12}}>
+        <p style={{marginTop:0}}>Point your back camera at the product barcode.</p>
+        <video ref={videoRef} autoPlay muted playsInline style={{width:'100%',maxHeight:280,objectFit:'cover',borderRadius:8,background:'#111'}}/>
+        <button type="button" className="secondary" onClick={()=>setScanOpen(false)} style={{marginTop:10}}>Close scanner</button>
+      </div>}
+      {scanMessage&&<p className="form-hint" role="status">{scanMessage}</p>}
       <label>Product name<input required value={form.name} onChange={event=>update('name',event.target.value)} placeholder="Example: 16×25 furnace filter"/></label>
       <label>Description (optional)<input value={form.description} onChange={event=>update('description',event.target.value)} placeholder="Size, brand, notes, etc."/></label>
+      <label>Barcode (optional)<input value={form.barcode} onChange={event=>update('barcode',event.target.value)} placeholder="Scanned or enter barcode"/></label>
       <div className="form-grid">
         <label>What it costs you ($)<input type="number" min="0" step="0.01" value={form.purchase_cost} onChange={event=>update('purchase_cost',event.target.value)} placeholder="0.00"/></label>
         <label>Customer price ($)<input type="number" min="0" step="0.01" value={form.selling_price} onChange={event=>update('selling_price',event.target.value)} placeholder="0.00"/></label>
@@ -1519,17 +1587,16 @@ function InventoryPage({ items, loading, onSave }) {
         <label>Low-stock reminder at<input type="number" min="0" step="0.01" value={form.reorder_level} onChange={event=>update('reorder_level',event.target.value)} placeholder="0 = no reminder"/></label>
       </div>
       <div className="price-preview"><span>Estimated margin per item</span><strong>{money(Number(form.selling_price||0)-Number(form.purchase_cost||0))}</strong><small>Customer price minus your purchase cost. This is not counted as a tip.</small></div>
-      <div className="modal-actions"><button className="primary" type="submit" disabled={saving}>{saving?'Saving…':editingId?'Save changes':<><Plus size={16}/> Add item</>}</button>{editingId&&<button className="secondary" type="button" onClick={()=>{setForm(blank);setEditingId(null);}}>Cancel</button>}</div>
+      <div className="modal-actions"><button className="primary" type="submit" disabled={saving}>{saving?'Saving…':editingId?'Save changes':<><Plus size={16}/> Add item</>}</button>{editingId&&<button className="secondary" type="button" onClick={()=>{setForm(blank);setEditingId(null);setScanMessage('');}}>Cancel</button>}</div>
     </form>
     <div className="section-head"><div><h2>Your products</h2><p>Update cost, customer price, or stock whenever you restock.</p></div><span>{activeItems.length} items</span></div>
     {loading?<div className="empty">Loading inventory…</div>:activeItems.length?<div className="payment-list">{activeItems.map(item=>{const low=Number(item.reorder_level||0)>0&&Number(item.quantity_on_hand||0)<=Number(item.reorder_level||0);return <div className="payment-row inventory-row" key={item.id}>
-      <span className="payment-row-main"><strong>{item.name}</strong><small>{item.description||'No description'}</small><small>Cost {money(item.purchase_cost)} · Customer price {money(item.selling_price)} · Margin {money(Number(item.selling_price||0)-Number(item.purchase_cost||0))}</small></span>
+      <span className="payment-row-main"><strong>{item.name}</strong><small>{item.description||'No description'}</small><small>Cost {money(item.purchase_cost)} · Customer price {money(item.selling_price)} · Margin {money(Number(item.selling_price||0)-Number(item.purchase_cost||0))}</small>{item.barcode&&<small>Barcode: {item.barcode}</small>}</span>
       <span className="payment-row-balance"><strong>{Number(item.quantity_on_hand||0).toLocaleString('en-US',{maximumFractionDigits:2})} on hand</strong><small>{low?'Low stock — restock reminder':Number(item.reorder_level||0)>0?'Reminder at '+item.reorder_level:'No low-stock reminder'}</small></span>
       <button type="button" className="text-button" onClick={()=>edit(item)}>Edit</button>
     </div>;})}</div>:<div className="empty"><Package size={24}/><strong>No inventory items yet</strong><span>Add filters, power strips, supplies, or anything you plan to keep on hand.</span></div>}
   </>;
 }
-
 const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
 const isProposalLink = new URLSearchParams(window.location.search).has('proposal');
 createRoot(document.getElementById('root')).render(isRecoveryLink ? <PasswordRecovery/> : isProposalLink ? <CustomerProposal/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
