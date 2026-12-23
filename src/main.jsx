@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users, Route, MessageSquare, Package, ScanLine } from 'lucide-react';
+import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users, Route, MessageSquare, Package, ScanLine, ChevronDown } from 'lucide-react';
 import './styles.css';
 import { supabase } from './supabase';
 
@@ -138,6 +138,7 @@ function App({ onSignOut }) {
   const [jobs, setJobs] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [businessMenuOpen, setBusinessMenuOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [loadingBookings, setLoadingBookings] = useState(true);
   const [proposalJob, setProposalJob] = useState(null);
@@ -562,17 +563,19 @@ function App({ onSignOut }) {
   const pending = jobs.filter(j => j.status === 'Needs approval').length;
   const today = jobs.filter(j => j.date === 'Today').length;
 
+  const businessPages = [
+    { name: 'Business Overview', label: 'Overview', icon: CircleDollarSign },
+    { name: 'Payments', label: 'Payments', icon: CircleDollarSign },
+    { name: 'Mileage', label: 'Mileage', icon: Route },
+    { name: 'Expenses', label: 'Expenses', icon: ClipboardList },
+    { name: 'Inventory', label: 'Inventory', icon: Package },
+    { name: 'Tips', label: 'Tips', icon: CircleDollarSign }
+  ];
   const nav = [
     { name: 'Dashboard', icon: LayoutDashboard },
-    { name: 'Business Overview', icon: CircleDollarSign },
     { name: 'Bookings', icon: CalendarDays },
     { name: 'Messages', icon: MessageSquare },
     { name: 'Calendar', icon: CalendarCheck },
-    { name: 'Payments', icon: CircleDollarSign },
-    { name: 'Mileage', icon: Route },
-    { name: 'Expenses', icon: CircleDollarSign },
-    { name: 'Inventory', icon: Package },
-    { name: 'Tips', icon: CircleDollarSign },
     { name: 'Services', icon: Wrench },
     { name: 'Settings', icon: Settings }
   ];
@@ -729,7 +732,13 @@ function App({ onSignOut }) {
     <aside className={`sidebar ${menuOpen ? 'open' : ''}`}>
       <div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div>
       <div className="side-label">WORKSPACE</div>
-      <nav>{nav.map(item => <button key={item.name} className={page === item.name ? 'nav-item active' : 'nav-item'} onClick={() => { setPage(item.name); setMenuOpen(false); }}><item.icon size={18}/>{item.name}{item.name === 'Bookings' && pending > 0 && <b className="nav-count">{pending}</b>}</button>)}</nav>
+      <nav>
+        {nav.map(item => <button key={item.name} className={page === item.name ? 'nav-item active' : 'nav-item'} onClick={() => { setPage(item.name); setMenuOpen(false); }}><item.icon size={18}/>{item.name}{item.name === 'Bookings' && pending > 0 && <b className="nav-count">{pending}</b>}</button>)}
+        <button type="button" className={businessPages.some(item => item.name === page) ? 'nav-item business-nav active' : 'nav-item business-nav'} aria-expanded={businessMenuOpen} onClick={() => setBusinessMenuOpen(open => !open)}>
+          <CircleDollarSign size={18}/><span>Business</span><ChevronDown className={businessMenuOpen ? 'business-chevron expanded' : 'business-chevron'} size={16}/>
+        </button>
+        {businessMenuOpen && <div className="business-subnav">{businessPages.map(item => <button key={item.name} className={page === item.name ? 'nav-item subnav-item active' : 'nav-item subnav-item'} onClick={() => { setPage(item.name); setMenuOpen(false); }}><item.icon size={16}/>{item.label}</button>)}</div>}
+      </nav>
       <div className="sidebar-bottom"><div className="profile"><div className="avatar">D</div><div><strong>Business owner</strong><span>Dusty's Handy Services</span></div></div><div className="side-foot">Your business, organized.</div><button className="logout-button" onClick={onSignOut}>Sign out</button></div>
     </aside>
     {menuOpen && <button className="scrim" onClick={() => setMenuOpen(false)} aria-label="Close menu"/>}
