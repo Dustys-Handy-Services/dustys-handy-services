@@ -745,7 +745,7 @@ function App({ onSignOut }) {
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
-        {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} purchases={inventoryPurchases} loadingPurchases={loadingInventoryPurchases} adjustments={inventoryAdjustments} loadingAdjustments={loadingInventoryAdjustments} onSave={saveInventoryItem} onRecordPurchase={recordInventoryPurchase} onRecordAdjustment={recordInventoryAdjustment}/>}
+        {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} purchases={inventoryPurchases} loadingPurchases={loadingInventoryPurchases} adjustments={inventoryAdjustments} loadingAdjustments={loadingInventoryAdjustments} materials={bookingMaterials} jobs={jobs} onSave={saveInventoryItem} onRecordPurchase={recordInventoryPurchase} onRecordAdjustment={recordInventoryAdjustment}/>}
          {page === 'Tips' && <TipsPage tips={tips} jobs={jobs} loading={loadingTips} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
@@ -1724,7 +1724,7 @@ function PasswordRecovery() {
 }
 
 
-function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchases = false, onRecordPurchase, adjustments = [], loadingAdjustments = false, onRecordAdjustment }) {
+function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchases = false, onRecordPurchase, adjustments = [], loadingAdjustments = false, onRecordAdjustment, materials = [], jobs = [] }) {
   const blank={name:'',description:'',purchase_cost:'',selling_price:'',quantity_on_hand:'',reorder_level:'',barcode:''};
   const [form,setForm]=useState(blank);
   const [saving,setSaving]=useState(false);
@@ -1865,85 +1865,90 @@ function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchase
   const money=value=>`${Number(value||0).toFixed(2)}`;
   const activeItems=items.filter(item=>item.active!==false);
   const inventoryValue=activeItems.reduce((sum,item)=>sum+Number(item.purchase_cost||0)*Number(item.quantity_on_hand||0),0);
+  const [activeSection,setActiveSection]=useState('products');
+  const [selectedProduct,setSelectedProduct]=useState(null);
+  const [showProductForm,setShowProductForm]=useState(false);
+  const activity=[
+    ...purchases.map(entry=>({id:'purchase-'+entry.id,date:entry.created_at||entry.purchase_date,type:'Purchase',item:entry.item_name,detail:(Number(entry.quantity)||0)+' added · '+(entry.vendor||'Vendor not entered'),amount:money(entry.total_cost)})),
+    ...adjustments.map(entry=>({id:'adjustment-'+entry.id,date:entry.created_at,type:'Adjustment',item:entry.item_name,detail:(entry.adjustment_type==='add'?'+':'−')+Number(entry.quantity||0)+' · '+String(entry.reason||'other').replaceAll('_',' ')+(entry.notes?' · '+entry.notes:''),amount:''})),
+    ...materials.map(entry=>({id:'material-'+entry.id,date:entry.created_at,type:'Job use',item:entry.item_name,detail:(Number(entry.quantity)||0)+' used · '+(jobs.find(job=>job.id===entry.booking_id)?.customer||'Work card') ,amount:money(entry.customer_charge)}))
+  ].sort((a,b)=>new Date(b.date||0)-new Date(a.date||0));
   return <>
-    <PageHeading eyebrow="PRODUCTS & STOCK" title="Inventory" desc="Keep track of items you may use on jobs or offer customers for purchase."/>
-    <div className="payment-summary-grid">
-      <div className="payment-summary-card"><span>Active products</span><strong>{activeItems.length}</strong><small>Items available to use or sell</small></div>
-      <div className="payment-summary-card"><span>Stock on hand</span><strong>{activeItems.reduce((sum,item)=>sum+Number(item.quantity_on_hand||0),0).toLocaleString('en-US',{maximumFractionDigits:2})}</strong><small>Total quantity across products</small></div>
-      <div className="payment-summary-card"><span>Inventory at cost</span><strong>{money(inventoryValue)}</strong><small>Quantity on hand × purchase cost</small></div>
+    <PageHeading eyebrow="PRODUCTS & STOCK" title="Inventory" desc="Your products, stock levels, and inventory history in one place."/>
+    <div className="payment-summary-grid inventory-summary">
+      <div className="payment-summary-card"><span>Active products</span><strong>{activeItems.length}</strong><small>Available to use or sell</small></div>
+      <div className="payment-summary-card"><span>Stock on hand</span><strong>{activeItems.reduce((sum,item)=>sum+Number(item.quantity_on_hand||0),0).toLocaleString('en-US',{maximumFractionDigits:2})}</strong><small>Total units across products</small></div>
+      <div className="payment-summary-card"><span>Inventory at cost</span><strong>{money(inventoryValue)}</strong><small>Current stock value</small></div>
     </div>
-    <form className="panel expense-form" onSubmit={submit}>
-      <div className="panel-title"><div><h3>{editingId?'Update inventory item':'Add an inventory item'}</h3><p>Add it once here, then we can make it selectable directly from a job.</p></div></div>
-      <button type="button" className="secondary" onClick={()=>{setScanMessage('');setScanOpen(true);}}><ScanLine size={17}/> Scan product barcode</button>
-      {scanOpen&&<div style={{marginTop:12,padding:12,border:'1px solid #dce5df',borderRadius:12}}>
-        <p style={{marginTop:0}}>Point your back camera at the product barcode.</p>
-        <video ref={videoRef} autoPlay muted playsInline style={{width:'100%',maxHeight:280,objectFit:'cover',borderRadius:8,background:'#111'}}/>
-        <button type="button" className="secondary" onClick={()=>setScanOpen(false)} style={{marginTop:10}}>Close scanner</button>
-      </div>}
-      {scanMessage&&<p className="form-hint" role="status">{scanMessage}</p>}
-      {restockItem&&<div className="panel" style={{marginTop:12,background:'var(--surface, #f8faf9)'}}>
-        <div className="panel-title"><div><h3>Restock {restockItem.name}</h3><p>Barcode already in your inventory. No need to edit the product details.</p></div></div>
-        <p><strong>Current stock:</strong> {Number(restockItem.quantity_on_hand||0).toLocaleString('en-US',{maximumFractionDigits:2})}</p>
-        <label>How many are you adding?<input type="number" min="0.01" step="0.01" value={restockAmount} onChange={event=>setRestockAmount(event.target.value)} placeholder="Enter quantity to add"/></label>
-        <p><strong>New total:</strong> {Number(restockItem.quantity_on_hand||0)+Math.max(0,Number(restockAmount)||0)}</p>
-        <div className="modal-actions"><button type="button" className="primary" disabled={restocking||!restockAmount||!Number.isFinite(Number(restockAmount))||Number(restockAmount)<=0} onClick={restock}>{restocking?'Updating stock…':'Add to stock'}</button><button type="button" className="secondary" onClick={()=>{setRestockItem(null);setRestockAmount('');setEditingId(restockItem.id);window.scrollTo({top:0,behavior:'smooth'});}}>Edit product details</button><button type="button" className="secondary" onClick={()=>{setRestockItem(null);setRestockAmount('');}}>Cancel</button></div>
-      </div>}
-      <label>Product name<input required value={form.name} onChange={event=>update('name',event.target.value)} placeholder="Example: 16×25 furnace filter"/></label>
-      <label>Description (optional)<input value={form.description} onChange={event=>update('description',event.target.value)} placeholder="Size, brand, notes, etc."/></label>
-      <label>Barcode (optional)<input value={form.barcode} onChange={event=>update('barcode',event.target.value)} placeholder="Scanned or enter barcode"/></label>
-      <div className="form-grid">
-        <label>What it costs you ($)<input type="number" min="0" step="0.01" value={form.purchase_cost} onChange={event=>update('purchase_cost',event.target.value)} placeholder="0.00"/></label>
-        <label>Customer price ($)<input type="number" min="0" step="0.01" value={form.selling_price} onChange={event=>update('selling_price',event.target.value)} placeholder="0.00"/></label>
-        <label>Quantity on hand<input type="number" min="0" step="0.01" required value={form.quantity_on_hand} onChange={event=>update('quantity_on_hand',event.target.value)} placeholder="0"/></label>
-        <label>Low-stock reminder at<input type="number" min="0" step="0.01" value={form.reorder_level} onChange={event=>update('reorder_level',event.target.value)} placeholder="0 = no reminder"/></label>
+    <div className="inventory-tabs" role="tablist" aria-label="Inventory sections">
+      {[['products','Products'],['purchases','Purchases'],['adjustments','Adjustments'],['activity','Activity history']].map(([key,label])=><button type="button" role="tab" aria-selected={activeSection===key&&!selectedProduct} className={activeSection===key&&!selectedProduct?'active':''} key={key} onClick={()=>{setActiveSection(key);setSelectedProduct(null);setShowProductForm(false);}}>{label}{key==='activity'&&<span>{activity.length}</span>}</button>)}
+    </div>
+    {selectedProduct ? <section className="inventory-detail">
+      <button type="button" className="inventory-back" onClick={()=>setSelectedProduct(null)}>‹ Back to products</button>
+      <div className="inventory-detail-heading">
+        <div><div className="eyebrow">PRODUCT DETAILS</div><h2>{selectedProduct.name}</h2><p>{selectedProduct.description||'No description added.'}</p></div>
+        <button type="button" className="secondary" onClick={()=>{setSelectedProduct(null);edit(selectedProduct);setShowProductForm(true);setActiveSection('products');}}>Edit product</button>
       </div>
-      <div className="price-preview"><span>Estimated margin per item</span><strong>{money(Number(form.selling_price||0)-Number(form.purchase_cost||0))}</strong><small>Customer price minus your purchase cost. This is not counted as a tip.</small></div>
-      <div className="modal-actions"><button className="primary" type="submit" disabled={saving}>{saving?'Saving…':editingId?'Save changes':<><Plus size={16}/> Add item</>}</button>{editingId&&<button className="secondary" type="button" onClick={()=>{setForm(blank);setEditingId(null);setScanMessage('');}}>Cancel</button>}</div>
-    </form>
-    <div className="panel expense-form" style={{marginTop:18}}>
-      <div className="panel-title"><div><h3>Record an inventory purchase</h3><p>Log what you bought, and we'll update stock and your average cost automatically.</p></div></div>
-      <form onSubmit={submitPurchase}>
+      <div className="payment-summary-grid">
+        <div className="payment-summary-card"><span>On hand</span><strong>{Number(selectedProduct.quantity_on_hand||0).toLocaleString('en-US',{maximumFractionDigits:2})}</strong><small>{Number(selectedProduct.reorder_level||0)>0&&Number(selectedProduct.quantity_on_hand||0)<=Number(selectedProduct.reorder_level||0)?'Low-stock reminder reached':'Current quantity'}</small></div>
+        <div className="payment-summary-card"><span>Purchase cost</span><strong>{money(selectedProduct.purchase_cost)}</strong><small>Average cost per unit</small></div>
+        <div className="payment-summary-card"><span>Customer price</span><strong>{money(selectedProduct.selling_price)}</strong><small>Margin {money(Number(selectedProduct.selling_price||0)-Number(selectedProduct.purchase_cost||0))} per unit</small></div>
+      </div>
+      {selectedProduct.barcode&&<p className="inventory-barcode">Barcode: {selectedProduct.barcode}</p>}
+      <div className="section-head"><div><h2>Product history</h2><p>Purchases, job usage, and stock adjustments for this product.</p></div></div>
+      {(()=>{
+        const productEvents=[
+          ...purchases.filter(entry=>entry.inventory_item_id===selectedProduct.id).map(entry=>({id:'p'+entry.id,date:entry.created_at||entry.purchase_date,title:'Purchase recorded',detail:(Number(entry.quantity)||0)+' added · '+(entry.vendor||'Vendor not entered'),amount:money(entry.total_cost)})),
+          ...adjustments.filter(entry=>entry.inventory_item_id===selectedProduct.id).map(entry=>({id:'a'+entry.id,date:entry.created_at,title:entry.adjustment_type==='add'?'Stock added':'Stock removed',detail:Number(entry.quantity||0)+' · '+String(entry.reason||'other').replaceAll('_',' ')+(entry.notes?' · '+entry.notes:''),amount:''})),
+          ...materials.filter(entry=>entry.inventory_item_id===selectedProduct.id).map(entry=>({id:'m'+entry.id,date:entry.created_at,title:'Used on a work card',detail:(Number(entry.quantity)||0)+' used · '+(jobs.find(job=>job.id===entry.booking_id)?.customer||'Work card'),amount:money(entry.customer_charge)}))
+        ].sort((a,b)=>new Date(b.date||0)-new Date(a.date||0));
+        return productEvents.length?<div className="payment-list">{productEvents.map(entry=><div className="payment-row" key={entry.id}><span className="payment-row-main"><strong>{entry.title}</strong><small>{entry.date?new Date(entry.date).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}):'Date not available'} · {entry.detail}</small></span>{entry.amount&&<span className="payment-row-balance"><strong>{entry.amount}</strong></span>}</div>)}</div>:<div className="empty">No history recorded for this product yet.</div>;
+      })()}
+      <div className="section-head"><div><h2>Work cards using this product</h2><p>Jobs where this product was added as a material.</p></div></div>
+      {materials.filter(entry=>entry.inventory_item_id===selectedProduct.id).length?<div className="payment-list">{materials.filter(entry=>entry.inventory_item_id===selectedProduct.id).map(entry=>{const job=jobs.find(item=>item.id===entry.booking_id);return <div className="payment-row" key={entry.id}><span className="payment-row-main"><strong>{job?job.customer:'Work card'}</strong><small>{job?job.service:'Booking details unavailable'} · {job?.rawDate||entry.created_at?.slice(0,10)||'Date not available'}</small></span><span className="payment-row-balance"><strong>{Number(entry.quantity||0)} used</strong><small>Customer charge {money(entry.customer_charge)}</small></span></div>;})}</div>:<div className="empty">This product has not been added to a work card yet.</div>}
+    </section> : activeSection==='products' ? <>
+      <div className="inventory-toolbar"><div><h2>Products</h2><p>Tap any product to see its details and history.</p></div><div><button type="button" className="secondary" onClick={()=>{setShowProductForm(value=>!value);setEditingId(null);setForm(blank);}}>{showProductForm?'Close form':<><Plus size={16}/> Add product</>}</button></div></div>
+      {showProductForm&&<form className="panel expense-form inventory-form" onSubmit={submit}>
+        <div className="panel-title"><div><h3>{editingId?'Update inventory item':'Add an inventory item'}</h3><p>Scan a barcode or enter the product details.</p></div></div>
+        <button type="button" className="secondary" onClick={()=>{setScanMessage('');setScanOpen(true);}}><ScanLine size={17}/> Scan product barcode</button>
+        {scanOpen&&<div className="inventory-scanner"><p>Point your back camera at the product barcode.</p><video ref={videoRef} autoPlay muted playsInline/><button type="button" className="secondary" onClick={()=>setScanOpen(false)}>Close scanner</button></div>}
+        {scanMessage&&<p className="form-hint" role="status">{scanMessage}</p>}
+        {restockItem&&<div className="panel inventory-restock"><div className="panel-title"><div><h3>Restock {restockItem.name}</h3><p>Barcode already in your inventory.</p></div></div><p><strong>Current stock:</strong> {Number(restockItem.quantity_on_hand||0)}</p><label>How many are you adding?<input type="number" min="0.01" step="0.01" value={restockAmount} onChange={event=>setRestockAmount(event.target.value)} placeholder="Enter quantity to add"/></label><p><strong>New total:</strong> {Number(restockItem.quantity_on_hand||0)+Math.max(0,Number(restockAmount)||0)}</p><div className="modal-actions"><button type="button" className="primary" disabled={restocking||!restockAmount||!Number.isFinite(Number(restockAmount))||Number(restockAmount)<=0} onClick={restock}>{restocking?'Updating stock…':'Add to stock'}</button><button type="button" className="secondary" onClick={()=>{setRestockItem(null);setRestockAmount('');setEditingId(restockItem.id);}}>Edit product details</button><button type="button" className="secondary" onClick={()=>{setRestockItem(null);setRestockAmount('');}}>Cancel</button></div></div>}
+        <label>Product name<input required value={form.name} onChange={event=>update('name',event.target.value)} placeholder="Example: 16×25 furnace filter"/></label>
+        <label>Description (optional)<input value={form.description} onChange={event=>update('description',event.target.value)} placeholder="Size, brand, notes, etc."/></label>
+        <label>Barcode (optional)<input value={form.barcode} onChange={event=>update('barcode',event.target.value)} placeholder="Scanned or enter barcode"/></label>
+        <div className="form-grid"><label>What it costs you ($)<input type="number" min="0" step="0.01" value={form.purchase_cost} onChange={event=>update('purchase_cost',event.target.value)} placeholder="0.00"/></label><label>Customer price ($)<input type="number" min="0" step="0.01" value={form.selling_price} onChange={event=>update('selling_price',event.target.value)} placeholder="0.00"/></label><label>Quantity on hand<input type="number" min="0" step="0.01" required value={form.quantity_on_hand} onChange={event=>update('quantity_on_hand',event.target.value)} placeholder="0"/></label><label>Low-stock reminder at<input type="number" min="0" step="0.01" value={form.reorder_level} onChange={event=>update('reorder_level',event.target.value)} placeholder="0 = no reminder"/></label></div>
+        <div className="price-preview"><span>Estimated margin per item</span><strong>{money(Number(form.selling_price||0)-Number(form.purchase_cost||0))}</strong><small>Customer price minus purchase cost. This is not counted as a tip.</small></div>
+        <div className="modal-actions"><button className="primary" type="submit" disabled={saving}>{saving?'Saving…':editingId?'Save changes':<><Plus size={16}/> Add item</>}</button>{editingId&&<button className="secondary" type="button" onClick={()=>{setForm(blank);setEditingId(null);setScanMessage('');}}>Cancel</button>}</div>
+      </form>}
+      {loading?<div className="empty">Loading inventory…</div>:activeItems.length?<div className="inventory-product-list">{activeItems.map(item=>{const low=Number(item.reorder_level||0)>0&&Number(item.quantity_on_hand||0)<=Number(item.reorder_level||0);return <button type="button" className="inventory-product-card" key={item.id} onClick={()=>{setSelectedProduct(item);setShowProductForm(false);}}><span className="inventory-product-icon"><Package size={21}/></span><span className="inventory-product-info"><strong>{item.name}</strong><small>{item.description||'No description'}</small><small>Cost {money(item.purchase_cost)} · Price {money(item.selling_price)}</small></span><span className="inventory-product-stock"><strong>{Number(item.quantity_on_hand||0).toLocaleString('en-US',{maximumFractionDigits:2})}</strong><small>{low?'Low stock':'On hand'}</small></span><ChevronRight size={18}/></button>;})}</div>:<div className="empty"><Package size={24}/><strong>No inventory items yet</strong><span>Add filters, power strips, supplies, or anything you plan to keep on hand.</span></div>}
+    </> : activeSection==='purchases' ? <>
+      <PageHeading eyebrow="INVENTORY" title="Purchases" desc="Record stock purchases and track what each restock actually cost."/>
+      <form className="panel expense-form inventory-form" onSubmit={submitPurchase}>
+        <div className="panel-title"><div><h3>Record an inventory purchase</h3><p>Stock and average purchase cost update automatically.</p></div></div>
         <label>Inventory item<select required value={purchaseForm.inventory_item_id} onChange={event=>setPurchaseForm(current=>({...current,inventory_item_id:event.target.value}))}><option value="">Choose an item</option>{activeItems.map(item=><option key={item.id} value={item.id}>{item.name} · {Number(item.quantity_on_hand||0)} on hand</option>)}</select></label>
-        <div className="form-grid">
-          <label>Purchase date<input type="date" required value={purchaseForm.purchase_date} onChange={event=>setPurchaseForm(current=>({...current,purchase_date:event.target.value}))}/></label>
-          <label>Quantity purchased<input type="number" min="0.01" step="0.01" required value={purchaseForm.quantity} onChange={event=>setPurchaseForm(current=>({...current,quantity:event.target.value}))} placeholder="How many?"/></label>
-          <label>Total amount paid ($)<input type="number" min="0" step="0.01" required value={purchaseForm.total_cost} onChange={event=>setPurchaseForm(current=>({...current,total_cost:event.target.value}))} placeholder="Total receipt cost"/></label>
-          <label>Store / vendor (optional)<input value={purchaseForm.vendor} onChange={event=>setPurchaseForm(current=>({...current,vendor:event.target.value}))} placeholder="Example: Home Depot"/></label>
-        </div>
+        <div className="form-grid"><label>Purchase date<input type="date" required value={purchaseForm.purchase_date} onChange={event=>setPurchaseForm(current=>({...current,purchase_date:event.target.value}))}/></label><label>Quantity purchased<input type="number" min="0.01" step="0.01" required value={purchaseForm.quantity} onChange={event=>setPurchaseForm(current=>({...current,quantity:event.target.value}))} placeholder="How many?"/></label><label>Total amount paid ($)<input type="number" min="0" step="0.01" required value={purchaseForm.total_cost} onChange={event=>setPurchaseForm(current=>({...current,total_cost:event.target.value}))} placeholder="Total receipt cost"/></label><label>Store / vendor (optional)<input value={purchaseForm.vendor} onChange={event=>setPurchaseForm(current=>({...current,vendor:event.target.value}))} placeholder="Example: Home Depot"/></label></div>
         <label>Notes (optional)<textarea rows="2" value={purchaseForm.notes} onChange={event=>setPurchaseForm(current=>({...current,notes:event.target.value}))} placeholder="Receipt details, sale price, etc."/></label>
-        {purchaseForm.quantity!==''&&purchaseForm.total_cost!==''&&Number(purchaseForm.quantity)>0&&<div className="price-preview"><span>Cost per item for this purchase</span><strong>{money(Number(purchaseForm.total_cost)/Number(purchaseForm.quantity))}</strong><small>Your inventory's average cost will be recalculated using the existing stock and this purchase.</small></div>}
+        {purchaseForm.quantity!==''&&purchaseForm.total_cost!==''&&Number(purchaseForm.quantity)>0&&<div className="price-preview"><span>Cost per item for this purchase</span><strong>{money(Number(purchaseForm.total_cost)/Number(purchaseForm.quantity))}</strong><small>Average cost recalculates using existing stock and this purchase.</small></div>}
         <button className="primary" type="submit" disabled={purchaseSaving||!activeItems.length}>{purchaseSaving?'Saving purchase…':'Save purchase & update stock'}</button>
       </form>
-    </div>
-    <div className="panel expense-form" style={{marginTop:18}}>
-      <div className="panel-title"><div><h3>Adjust inventory</h3><p>Correct stock for damaged, missing, found, or personally used items. Adjustments do not count as purchases, sales, income, or tips.</p></div></div>
-      <form onSubmit={submitAdjustment}>
+      <div className="section-head"><div><h2>Purchase history</h2><p>Every recorded restock, including its date and actual cost.</p></div><span>{purchases.length} entries</span></div>
+      {loadingPurchases?<div className="empty">Loading purchase history…</div>:purchases.length?<div className="payment-list">{purchases.map(purchase=><button type="button" className="payment-row" key={purchase.id} onClick={()=>{const item=items.find(entry=>entry.id===purchase.inventory_item_id);if(item){setSelectedProduct(item);setActiveSection('products');}}}><span className="payment-row-main"><strong>{purchase.item_name}</strong><small>{new Date(String(purchase.purchase_date)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})} · Qty {Number(purchase.quantity).toLocaleString('en-US',{maximumFractionDigits:2})} · Unit cost {money(purchase.unit_cost)}</small><small>{purchase.vendor||'Vendor not entered'}{purchase.notes?' · '+purchase.notes:''}</small></span><span className="payment-row-balance"><strong>{money(purchase.total_cost)}</strong><small>Total paid</small></span><ChevronRight size={17}/></button>)}</div>:<div className="empty">No purchases recorded yet. Your next restock will appear here.</div>}
+    </> : activeSection==='adjustments' ? <>
+      <PageHeading eyebrow="INVENTORY" title="Stock adjustments" desc="Correct stock for damaged, missing, found, or personally used items."/>
+      <form className="panel expense-form inventory-form" onSubmit={submitAdjustment}>
+        <div className="panel-title"><div><h3>Adjust inventory</h3><p>Adjustments do not count as purchases, sales, income, or tips.</p></div></div>
         <label>Inventory item<select required value={adjustmentForm.inventory_item_id} onChange={event=>setAdjustmentForm(current=>({...current,inventory_item_id:event.target.value}))}><option value="">Choose an item</option>{activeItems.map(item=><option key={item.id} value={item.id}>{item.name} · {Number(item.quantity_on_hand||0)} on hand</option>)}</select></label>
-        <div className="form-grid">
-          <label>Adjustment<select required value={adjustmentForm.adjustment_type} onChange={event=>setAdjustmentForm(current=>({...current,adjustment_type:event.target.value}))}><option value="remove">Remove stock</option><option value="add">Add stock</option></select></label>
-          <label>Quantity<input type="number" min="0.01" step="0.01" required value={adjustmentForm.quantity} onChange={event=>setAdjustmentForm(current=>({...current,quantity:event.target.value}))} placeholder="Enter quantity"/></label>
-          <label>Reason<select required value={adjustmentForm.reason} onChange={event=>setAdjustmentForm(current=>({...current,reason:event.target.value}))}><option value="damaged">Damaged</option><option value="missing">Missing / lost</option><option value="personal_use">Personal use</option><option value="found">Found / returned stock</option><option value="correction">Inventory count correction</option><option value="other">Other</option></select></label>
-        </div>
+        <div className="form-grid"><label>Adjustment<select required value={adjustmentForm.adjustment_type} onChange={event=>setAdjustmentForm(current=>({...current,adjustment_type:event.target.value}))}><option value="remove">Remove stock</option><option value="add">Add stock</option></select></label><label>Quantity<input type="number" min="0.01" step="0.01" required value={adjustmentForm.quantity} onChange={event=>setAdjustmentForm(current=>({...current,quantity:event.target.value}))} placeholder="Enter quantity"/></label><label>Reason<select required value={adjustmentForm.reason} onChange={event=>setAdjustmentForm(current=>({...current,reason:event.target.value}))}><option value="damaged">Damaged</option><option value="missing">Missing / lost</option><option value="personal_use">Personal use</option><option value="found">Found / returned stock</option><option value="correction">Inventory count correction</option><option value="other">Other</option></select></label></div>
         <label>Notes (optional)<textarea rows="2" value={adjustmentForm.notes} onChange={event=>setAdjustmentForm(current=>({...current,notes:event.target.value}))} placeholder="Add details about this adjustment"/></label>
         <button className="primary" type="submit" disabled={adjustmentSaving||!activeItems.length}>{adjustmentSaving?'Saving adjustment…':'Save inventory adjustment'}</button>
       </form>
-    </div>
-    <div className="section-head" style={{marginTop:24}}><div><h2>Adjustment history</h2><p>See why stock was added or removed.</p></div><button type="button" className="secondary" onClick={()=>setShowAdjustmentHistory(value=>!value)}>{showAdjustmentHistory?'Hide history':'View history'} ({adjustments.length})</button></div>
-    {showAdjustmentHistory&&(loadingAdjustments?<div className="empty">Loading adjustment history…</div>:adjustments.length?<div className="payment-list">{adjustments.map(adjustment=><div className="payment-row" key={adjustment.id}>
-      <span className="payment-row-main"><strong>{adjustment.item_name} · {adjustment.adjustment_type==='add'?'Stock added':'Stock removed'}</strong><small>{new Date(adjustment.created_at).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})} · {Number(adjustment.quantity).toLocaleString('en-US',{maximumFractionDigits:2})} · {String(adjustment.reason||'other').replaceAll('_',' ')}</small>{adjustment.notes&&<small>{adjustment.notes}</small>}</span>
-      <span className="payment-row-balance"><strong>{adjustment.adjustment_type==='add'?'+':'−'}{Number(adjustment.quantity).toLocaleString('en-US',{maximumFractionDigits:2})}</strong><small>Stock change</small></span>
-    </div>)}</div>:<div className="empty">No inventory adjustments recorded yet.</div>)}
-    <div className="section-head"><div><h2>Your products</h2><p>Update cost, customer price, or stock whenever you restock.</p></div><span>{activeItems.length} items</span></div>
-    {loading?<div className="empty">Loading inventory…</div>:activeItems.length?<div className="payment-list">{activeItems.map(item=>{const low=Number(item.reorder_level||0)>0&&Number(item.quantity_on_hand||0)<=Number(item.reorder_level||0);return <div className="payment-row inventory-row" key={item.id}>
-      <span className="payment-row-main"><strong>{item.name}</strong><small>{item.description||'No description'}</small><small>Cost {money(item.purchase_cost)} · Customer price {money(item.selling_price)} · Margin {money(Number(item.selling_price||0)-Number(item.purchase_cost||0))}</small>{item.barcode&&<small>Barcode: {item.barcode}</small>}</span>
-      <span className="payment-row-balance"><strong>{Number(item.quantity_on_hand||0).toLocaleString('en-US',{maximumFractionDigits:2})} on hand</strong><small>{low?'Low stock — restock reminder':Number(item.reorder_level||0)>0?'Reminder at '+item.reorder_level:'No low-stock reminder'}</small></span>
-      <button type="button" className="text-button" onClick={()=>edit(item)}>Edit</button>
-    </div>;})}</div>:<div className="empty"><Package size={24}/><strong>No inventory items yet</strong><span>Add filters, power strips, supplies, or anything you plan to keep on hand.</span></div>}
-    <div className="section-head" style={{marginTop:24}}><div><h2>Purchase history</h2><p>Every recorded restock, including its date and actual cost.</p></div><button type="button" className="secondary" onClick={()=>setShowPurchaseHistory(value=>!value)}>{showPurchaseHistory?'Hide history':'View history'} ({purchases.length})</button></div>
-    {showPurchaseHistory&&(loadingPurchases?<div className="empty">Loading purchase history…</div>:purchases.length?<div className="payment-list">{purchases.map(purchase=><div className="payment-row" key={purchase.id}>
-      <span className="payment-row-main"><strong>{purchase.item_name}</strong><small>{new Date(String(purchase.purchase_date)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})} · Qty {Number(purchase.quantity).toLocaleString('en-US',{maximumFractionDigits:2})} · Unit cost {money(purchase.unit_cost)}</small><small>{purchase.vendor||'Vendor not entered'}{purchase.notes?' · '+purchase.notes:''}</small></span>
-      <span className="payment-row-balance"><strong>{money(purchase.total_cost)}</strong><small>Total paid</small></span>
-    </div>)}</div>:<div className="empty">No purchases recorded yet. Your next restock will appear here.</div>)}
+      <div className="section-head"><div><h2>Adjustment history</h2><p>See why stock was added or removed.</p></div><span>{adjustments.length} entries</span></div>
+      {loadingAdjustments?<div className="empty">Loading adjustment history…</div>:adjustments.length?<div className="payment-list">{adjustments.map(entry=><button type="button" className="payment-row" key={entry.id} onClick={()=>{const item=items.find(value=>value.id===entry.inventory_item_id);if(item){setSelectedProduct(item);setActiveSection('products');}}}><span className="payment-row-main"><strong>{entry.item_name} · {entry.adjustment_type==='add'?'Stock added':'Stock removed'}</strong><small>{new Date(entry.created_at).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})} · {Number(entry.quantity).toLocaleString('en-US',{maximumFractionDigits:2})} · {String(entry.reason||'other').replaceAll('_',' ')}{entry.notes?' · '+entry.notes:''}</small></span><span className="payment-row-balance"><strong>{entry.adjustment_type==='add'?'+':'−'}{Number(entry.quantity).toLocaleString('en-US',{maximumFractionDigits:2})}</strong><small>Stock change</small></span><ChevronRight size={17}/></button>)}</div>:<div className="empty">No inventory adjustments recorded yet.</div>}
+    </> : <>
+      <PageHeading eyebrow="INVENTORY" title="Activity history" desc="A chronological record of purchases, job usage, and stock adjustments."/>
+      {loadingPurchases||loadingAdjustments||loadingMaterials?<div className="empty">Loading inventory activity…</div>:activity.length?<div className="payment-list">{activity.map(entry=><div className="payment-row" key={entry.id}><span className="payment-row-main"><strong>{entry.item} · {entry.type}</strong><small>{entry.date?new Date(entry.date).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}):'Date not available'} · {entry.detail}</small></span><span className="payment-row-balance">{entry.amount&&<strong>{entry.amount}</strong>}</span></div>)}</div>:<div className="empty"><Package size={24}/><strong>No inventory activity yet</strong><span>Purchases, job usage, and adjustments will appear here.</span></div>}
+    </>}
   </>;
 }
 const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
