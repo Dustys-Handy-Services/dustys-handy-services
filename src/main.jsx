@@ -1502,15 +1502,41 @@ function InventoryPage({ items, loading, onSave }) {
     setForm(current=>({...current,barcode:clean}));
     setScanMessage('Barcode scanned. Looking up product information…');
     try{
-      const response=await fetch('https://api.upcitemdb.com/prod/trial/lookup?upc='+encodeURIComponent(clean),{headers:{Accept:'application/json'}});
-      if(!response.ok) throw new Error('Lookup unavailable');
-      const result=await response.json();
-      const product=result?.items?.[0];
-      if(product){
-        setForm(current=>({...current,barcode:clean,name:current.name||product.title||'',description:current.description||[product.brand,product.description].filter(Boolean).join(' — ')}));
-        setScanMessage('Product found. Check the details, then enter your cost, customer price, and quantity.');
+      let product=null;
+      // Try the existing UPC database first, then two open product catalogs.
+      try{
+        const response=await fetch('https://api.upcitemdb.com/prod/trial/lookup?upc='+encodeURIComponent(clean),{headers:{Accept:'application/json'}});
+        if(response.ok){
+          const result=await response.json();
+          const match=result?.items?.[0];
+          if(match) product={name:match.title,brand:match.brand,description:match.description};
+        }
+      }catch(error){}
+      if(!product){
+        try{
+          const response=await fetch('https://world.openproductsfacts.org/api/v2/product/'+encodeURIComponent(clean)+'.json?fields=product_name,brands,generic_name,quantity');
+          if(response.ok){
+            const result=await response.json();
+            const match=result?.product;
+            if(result?.status===1&&match) product={name:match.product_name,brand:match.brands,description:[match.generic_name,match.quantity].filter(Boolean).join(' · ')};
+          }
+        }catch(error){}
+      }
+      if(!product){
+        try{
+          const response=await fetch('https://world.openfoodfacts.org/api/v2/product/'+encodeURIComponent(clean)+'.json?fields=product_name,brands, generic_name,quantity');
+          if(response.ok){
+            const result=await response.json();
+            const match=result?.product;
+            if(result?.status===1&&match) product={name:match.product_name,brand:match.brands,description:[match.generic_name,match.quantity].filter(Boolean).join(' · ')};
+          }
+        }catch(error){}
+      }
+      if(product&&(product.name||product.brand||product.description)){
+        setForm(current=>({...current,barcode:clean,name:current.name||product.name||'',description:current.description||[product.brand,product.description].filter(Boolean).join(' — ')}));
+        setScanMessage('Product information found. Check the details, then enter your cost, customer price, and quantity.');
       }else{
-        setScanMessage('Barcode saved, but no product listing was found. You can enter the name and description yourself.');
+        setScanMessage('Barcode saved, but no product listing was found in the available catalogs. You can enter the name and description yourself.');
       }
     }catch(error){
       setScanMessage('Barcode scanned and saved. Product lookup was unavailable, so you can enter the product details manually.');
