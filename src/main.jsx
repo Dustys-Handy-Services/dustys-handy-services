@@ -1219,20 +1219,40 @@ function CustomerProposal() {
   const [comments, setComments] = useState('');
   const [requestMessage, setRequestMessage] = useState('');
   const endpoint = 'https://grxrmhfrlurrimhfaxwu.supabase.co/functions/v1/Booking-response';
-  const calendarUrl = proposal && proposal.duration !== 'quote' && Number(proposal.duration) > 0 ? (() => {
-    const start = new Date(`${proposal.date}T${String(proposal.time || '').slice(0, 5)}:00`);
-    if (Number.isNaN(start.getTime())) return '';
+  const calendarData = proposal && proposal.duration !== 'quote' && Number(proposal.duration) > 0 ? (() => {
+    const start = new Date(proposal.date + 'T' + String(proposal.time || '').slice(0, 5) + ':00');
+    if (Number.isNaN(start.getTime())) return null;
     const end = new Date(start.getTime() + Number(proposal.duration) * 60 * 60 * 1000);
-    const googleDate = value => value.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+    const calendarDate = value => value.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     const details = [proposal.notes].filter(Boolean).join('\n\n');
+    const title = proposal.service + " - Dusty's Handy Services";
     const params = new URLSearchParams({
       action: 'TEMPLATE',
-      text: `${proposal.service} - Dusty's Handy Services`,
-      dates: `${googleDate(start)}/${googleDate(end)}`,
+      text: title,
+      dates: calendarDate(start) + '/' + calendarDate(end),
       details
     });
-    return `https://calendar.google.com/calendar/render?${params.toString()}`;
-  })() : '';
+    const escapeIcs = value => String(value || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//Dustys Handy Services//Booking//EN',
+      'CALSCALE:GREGORIAN',
+      'BEGIN:VEVENT',
+      'UID:' + start.getTime() + '-' + encodeURIComponent(proposal.service || 'booking') + '@dustyshandyservices',
+      'DTSTAMP:' + calendarDate(new Date()),
+      'DTSTART:' + calendarDate(start),
+      'DTEND:' + calendarDate(end),
+      'SUMMARY:' + escapeIcs(title),
+      'DESCRIPTION:' + escapeIcs(details),
+      'END:VEVENT',
+      'END:VCALENDAR'
+    ].join('\r\n');
+    return {
+      google: 'https://calendar.google.com/calendar/render?' + params.toString(),
+      apple: 'data:text/calendar;charset=utf-8,' + encodeURIComponent(ics)
+    };
+  })() : null;
 
   useEffect(() => {
     let active = true;
@@ -1305,7 +1325,7 @@ function CustomerProposal() {
           <p><strong>Estimated duration:</strong> {proposal.duration === 'quote' ? 'Quote required' : `${proposal.duration} hours`}</p>
           <p><strong>Agreed price:</strong> ${Number(proposal.price).toFixed(2)}</p>
           {proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}
-          {calendarUrl ? <p><a className="primary" href={calendarUrl} target="_blank" rel="noreferrer">Add to Google Calendar</a></p> : <p className="customer-disclaimer">Dusty will confirm the scheduling details for this quote-required job.</p>}
+          {calendarData ? <div className="modal-actions calendar-actions"><a className="primary" href={calendarData.google} target="_blank" rel="noreferrer">Add to Google Calendar</a><a className="secondary" href={calendarData.apple} download="dustys-handy-services-booking.ics">Add to Apple Calendar</a></div> : <p className="customer-disclaimer">Dusty will confirm the scheduling details for this quote-required job.</p>}
           <p className="customer-disclaimer">You can take a screenshot of these details for your records.</p>
         </div>}
       </div> : proposal ? <div className="customer-success">
