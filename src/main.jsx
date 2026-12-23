@@ -1480,11 +1480,25 @@ createRoot(document.getElementById('root')).render(isRecoveryLink ? <PasswordRec
 
 function InventoryPage({ items, loading, onSave }) {
   const blank={name:'',description:'',purchase_cost:'',selling_price:'',quantity_on_hand:'0',reorder_level:'0'};
-  const [form,setForm]=useState(blank); const [saving,setSaving]=useState(false); const [editingId,setEditingId]=useState(null);
+  const [form,setForm]=useState(blank);
+  const [saving,setSaving]=useState(false);
+  const [editingId,setEditingId]=useState(null);
   const update=(key,value)=>setForm(current=>({...current,[key]:value}));
-  const submit=async event=>{event.preventDefault();if(!form.name.trim())return;setSaving(true);const ok=await onSave({...form,id:editingId,purchase_cost:Number(form.purchase_cost||0),selling_price:Number(form.selling_price||0),quantity_on_hand:Number(form.quantity_on_hand||0),reorder_level:Number(form.reorder_level||0)});setSaving(false);if(ok){setForm(blank);setEditingId(null);}};
-  const edit=item=>{setEditingId(item.id);setForm({name:item.name||'',description:item.description||'',purchase_cost:String(item.purchase_cost??0),selling_price:String(item.selling_price??0),quantity_on_hand:String(item.quantity_on_hand??0),reorder_level:String(item.reorder_level??0)});window.scrollTo({top:0,behavior:'smooth'});};
-  const money=value=>'
+  const submit=async event=>{
+    event.preventDefault();
+    if(!form.name.trim()) return;
+    setSaving(true);
+    const ok=await onSave({...form,id:editingId,purchase_cost:Number(form.purchase_cost||0),selling_price:Number(form.selling_price||0),quantity_on_hand:Number(form.quantity_on_hand||0),reorder_level:Number(form.reorder_level||0)});
+    setSaving(false);
+    if(ok){setForm(blank);setEditingId(null);}
+  };
+  const edit=item=>{
+    setEditingId(item.id);
+    setForm({name:item.name||'',description:item.description||'',purchase_cost:String(item.purchase_cost??0),selling_price:String(item.selling_price??0),quantity_on_hand:String(item.quantity_on_hand??0),reorder_level:String(item.reorder_level??0)});
+    window.scrollTo({top:0,behavior:'smooth'});
+  };
+  const money=value=>'$'+Number(value||0).toFixed(2);
+  const activeItems=items.filter(item=>item.active!==false);
   const inventoryValue=activeItems.reduce((sum,item)=>sum+Number(item.purchase_cost||0)*Number(item.quantity_on_hand||0),0);
   return <>
     <PageHeading eyebrow="PRODUCTS & STOCK" title="Inventory" desc="Keep track of items you may use on jobs or offer customers for purchase."/>
