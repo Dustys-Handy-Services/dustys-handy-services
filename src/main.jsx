@@ -10,11 +10,18 @@ const initialJobs = [
   { id: 3, customer: 'Sample customer', service: 'General handyman service', date: 'Tomorrow', time: '9:30 AM', address: 'Herculaneum, MO', status: 'Needs approval', type: 'Approval required', price: 0 }
 ];
 
-const services = [
-  { name: 'Furniture assembly', detail: 'Beds, desks, shelving and more', typical: 'Time varies by item and complexity.', mode: 'Request approval', price: 'Starting at $75 · first hour, then $25 per half-hour' },
-  { name: 'Grill assembly', detail: 'Gas and charcoal grill assembly', typical: 'Typically about 1.5–3 hours.', mode: 'Request approval', price: 'Starting at $75 · first hour, then $25 per half-hour' },
-  { name: 'TV mounting', detail: 'TV mounting and setup', typical: 'A typical TV mount takes about 1.5 hours.', mode: 'Request approval', price: 'Starting at $75 · first hour, then $25 per half-hour' },
-  { name: 'General handyman service', detail: 'Small repairs, maintenance and general home projects', typical: 'Time depends on the task and what needs to be done.', mode: 'Request approval', price: 'Starting at $75 · first hour, then $25 per half-hour' }
+const defaultServiceCatalog = [
+  { category: 'General handyman', name: 'Small home repairs & honey-do lists', detail: 'Small repairs, maintenance, and general home projects.', typical: 'Time depends on the task and scope.' },
+  { category: 'Plumbing', name: 'Minor plumbing repairs', detail: 'Faucets, toilet fill valves, supply lines, and similar repairs.', typical: 'Describe the issue so Dusty can review the details.' },
+  { category: 'Lighting & electrical', name: 'Light fixture replacement', detail: 'Basic light fixture replacements and small installations.', typical: 'All work is reviewed before approval.' },
+  { category: 'Furniture & assembly', name: 'Furniture assembly', detail: 'Beds, desks, shelving, and more.', typical: 'Time varies by item and complexity.' },
+  { category: 'Furniture & assembly', name: 'Grill assembly', detail: 'Gas and charcoal grill assembly.', typical: 'Typically about 1.5–3 hours.' },
+  { category: 'Home installation', name: 'Shelves, mirrors & window treatments', detail: 'Shelves, mirrors, blinds, and curtain rods.', typical: 'Include links or photos when possible.' },
+  { category: 'TV mounting', name: 'TV mounting', detail: 'TV mounting, positioning, and basic setup.', typical: 'A typical TV mount takes about 1.5 hours.' },
+  { category: 'Home Maintenance & Preventative Care', name: 'Filter replacement', detail: 'Furnace and HVAC filter replacement and reminders.', typical: 'Include filter size if known.' },
+  { category: 'Home Maintenance & Preventative Care', name: 'Gutter cleaning', detail: 'Routine gutter cleaning and basic maintenance.', typical: 'Access and home height affect the job.' },
+  { category: 'Home Maintenance & Preventative Care', name: 'Seasonal home maintenance', detail: 'Seasonal checkups and customer maintenance checklists.', typical: 'Tell us what you would like checked.' },
+  { category: 'Other / Not Listed', name: 'Other / not listed', detail: 'Have a different project? Tell us what you need.', typical: 'Dusty will review the request.' }
 ];
 
 
@@ -160,6 +167,8 @@ function App({ onSignOut }) {
   const [loadingInventoryAdjustments, setLoadingInventoryAdjustments] = useState(true);
   const [bookingMaterials, setBookingMaterials] = useState([]);
   const [loadingMaterials, setLoadingMaterials] = useState(true);
+  const [serviceItems, setServiceItems] = useState([]);
+  const [loadingServices, setLoadingServices] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -308,6 +317,50 @@ function App({ onSignOut }) {
     loadExpenses();
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function loadServices() {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) { if (active) setLoadingServices(false); return; }
+      const { data, error } = await supabase.from('business_services').select('*').eq('owner_id', user.id).order('sort_order').order('name');
+      if (!active) return;
+      if (error) { setNotice('We could not load services. Please refresh and try again.'); setLoadingServices(false); return; }
+      if (!data?.length) {
+        const rows = defaultServiceCatalog.map((item, index) => ({ ...item, owner_id: user.id, active: true, sort_order: index }));
+        const { data: seeded, error: seedError } = await supabase.from('business_services').insert(rows).select();
+        if (seedError) setNotice('Your service list could not be initialized. Please refresh and try again.');
+        else setServiceItems(seeded || []);
+      } else setServiceItems(data);
+      setLoadingServices(false);
+    }
+    loadServices();
+    return () => { active = false; };
+  }, []);
+
+  async function saveService(item) {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { setNotice('Please sign in again before saving a service.'); return false; }
+    const payload = { owner_id: user.id, category: item.category, name: item.name.trim(), detail: item.detail.trim() || null, typical: item.typical.trim() || null, updated_at: new Date().toISOString() };
+    const query = item.id ? supabase.from('business_services').update(payload).eq('id', item.id).select().single() : supabase.from('business_services').insert({ ...payload, active: true, sort_order: serviceItems.length }).select().single();
+    const { data, error } = await query;
+    if (error) { setNotice(error.code === '23505' ? 'A service with that name already exists.' : 'We could not save that service. Please try again.'); return false; }
+    setServiceItems(current => item.id ? current.map(entry => entry.id === data.id ? data : entry) : [...current, data]);
+    setNotice('Service saved.'); setTimeout(() => setNotice(''), 2500); return true;
+  }
+
+  async function toggleService(item) {
+    const { data, error } = await supabase.from('business_services').update({ active: !item.active, updated_at: new Date().toISOString() }).eq('id', item.id).select().single();
+    if (error) { setNotice('We could not update that service. Please try again.'); return; }
+    setServiceItems(current => current.map(entry => entry.id === data.id ? data : entry));
+  }
+
+  async function deleteService(item) {
+    if (!window.confirm('Permanently delete "' + item.name + '"? Existing bookings will keep their saved service name.')) return;
+    const { error } = await supabase.from('business_services').delete().eq('id', item.id);
+    if (error) { setNotice('We could not delete that service. Please try again.'); return; }
+    setServiceItems(current => current.filter(entry => entry.id !== item.id));
+  }
 
   async function saveInventoryItem(item) {
     const { data: { user }, error: userError } = await supabase.auth.getUser();
@@ -756,7 +809,7 @@ function App({ onSignOut }) {
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
         {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} purchases={inventoryPurchases} loadingPurchases={loadingInventoryPurchases} adjustments={inventoryAdjustments} loadingAdjustments={loadingInventoryAdjustments} materials={bookingMaterials} jobs={jobs} onSave={saveInventoryItem} onRecordPurchase={recordInventoryPurchase} onRecordAdjustment={recordInventoryAdjustment}/>}
          {page === 'Tips' && <TipsPage tips={tips} jobs={jobs} loading={loadingTips} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
-        {page === 'Services' && <Services/>}
+        {page === 'Services' && <Services items={serviceItems} loading={loadingServices} onSave={saveService} onToggle={toggleService} onDelete={deleteService}/ >}
         {page === 'Settings' && <SettingsPage/>}
       </div>
     </main>
@@ -1345,10 +1398,45 @@ function MileagePage({ jobs, loading, onView }) {
   </>;
 }
 
-function Services() {
-  return <><PageHeading eyebrow="WHAT YOU OFFER" title="Your services" desc="A starting list of services for your customers."/><div className="service-grid">{services.map((s,i) => <div className="service-card" key={s.name}><div className="service-symbol"><Wrench size={19}/></div><div className="service-info"><h3>{s.name}</h3><p>{s.detail}</p><strong>{s.price}</strong><small className="service-typical">{s.typical}</small></div><span className={s.mode === 'Instant booking' ? 'service-mode instant' : 'service-mode'}>{s.mode}</span></div>)}</div><div className="info-box"><strong>Pricing includes the first hour.</strong><p>Each service starts at $75 for the first hour. Additional time is billed in 30-minute increments at $25 each ($50 per hour). Customers can request more time; you'll confirm the job scope before approval. For example, grill assembly commonly takes 1.5–3 hours, estimated at $100–$175.</p></div></>;
+function Services({ items = [], loading, onSave, onToggle, onDelete }) {
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState({ category: 'General handyman', name: '', detail: '', typical: '' });
+  const [saving, setSaving] = useState(false);
+  const categories = ['General handyman', 'Plumbing', 'Lighting & electrical', 'Furniture & assembly', 'Home installation', 'TV mounting', 'Home Maintenance & Preventative Care', 'Other / Not Listed'];
+  const beginAdd = (category = categories[0]) => { setEditing('new'); setForm({ category, name: '', detail: '', typical: '' }); };
+  const beginEdit = item => { setEditing(item.id); setForm({ category: item.category, name: item.name, detail: item.detail || '', typical: item.typical || '' }); };
+  const save = async event => {
+    event.preventDefault();
+    if (!form.name.trim()) return;
+    setSaving(true);
+    const ok = await onSave({ ...form, id: editing === 'new' ? null : editing });
+    setSaving(false);
+    if (ok) setEditing(null);
+  };
+  return <>
+    <PageHeading eyebrow="WHAT YOU OFFER" title="Your services" desc="Organize your work into customer-friendly categories. Add, edit, or temporarily deactivate individual services."/>
+    <div className="service-manager-actions"><span>{items.filter(item => item.active).length} active services</span><button className="primary" onClick={() => beginAdd()}><Plus size={16}/> Add service</button></div>
+    {editing && <form className="panel service-edit-form" onSubmit={save}>
+      <div className="panel-title"><div><h3>{editing === 'new' ? 'Add a service' : 'Edit service'}</h3><p>Customers can choose this service when requesting a booking.</p></div></div>
+      <label>Category<select value={form.category} onChange={e => setForm(old => ({ ...old, category: e.target.value }))}>{categories.map(category => <option key={category}>{category}</option>)}</select></label>
+      <label>Service name<input required maxLength="100" value={form.name} onChange={e => setForm(old => ({ ...old, name: e.target.value }))} placeholder="e.g. Faucet replacement"/></label>
+      <label>Short description <span className="optional">(optional)</span><input maxLength="180" value={form.detail} onChange={e => setForm(old => ({ ...old, detail: e.target.value }))} placeholder="What does this service include?"/></label>
+      <label>Typical time / notes <span className="optional">(optional)</span><input maxLength="180" value={form.typical} onChange={e => setForm(old => ({ ...old, typical: e.target.value }))} placeholder="e.g. Usually 1–2 hours; depends on the fixture."/></label>
+      <div className="modal-actions"><button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button><button className="primary" disabled={saving}>{saving ? 'Saving…' : 'Save service'}</button></div>
+    </form>}
+    {loading ? <div className="empty">Loading services…</div> : categories.map(category => {
+      const group = items.filter(item => item.category === category).sort((a,b) => Number(a.sort_order || 0) - Number(b.sort_order || 0) || a.name.localeCompare(b.name));
+      return <section className="service-category panel" key={category}>
+        <div className="service-category-heading"><div><h3>{category}</h3><small>{group.filter(item => item.active).length} active · {group.length} total</small></div><button className="secondary small" onClick={() => beginAdd(category)}><Plus size={15}/> Add here</button></div>
+        {group.length ? group.map(item => <div className={item.active ? 'managed-service' : 'managed-service inactive'} key={item.id}>
+          <div className="service-symbol"><Wrench size={18}/></div><div className="managed-service-info"><strong>{item.name}</strong>{item.detail && <p>{item.detail}</p>}{item.typical && <small>{item.typical}</small>}<span className={item.active ? 'service-mode' : 'service-mode inactive-mode'}>{item.active ? 'Visible to customers' : 'Inactive'}</span></div>
+          <div className="managed-service-actions"><button className="secondary small" onClick={() => beginEdit(item)}>Edit</button><button className="secondary small" onClick={() => onToggle(item)}>{item.active ? 'Deactivate' : 'Activate'}</button><button className="text-button" onClick={() => onDelete(item)}>Delete</button></div>
+        </div>) : <p className="service-empty">No services in this category yet.</p>}
+      </section>;
+    })}
+    <div className="info-box"><strong>Simple, consistent pricing</strong><p>Most services start at $75 for the first hour, then $25 for each additional half-hour. You review every request and confirm the final scope, time, and price before approval. Materials are handled separately.</p></div>
+  </>;
 }
-
 function SettingsPage() {
   return <><PageHeading eyebrow="BUSINESS PROFILE" title="Settings" desc="Your business details."/><div className="settings-card"><div className="settings-title"><div className="service-symbol"><Hammer/></div><div><h3>Dusty's Handy Services</h3><p>Business profile</p></div></div><div className="setting-line"><span><Mail size={16}/> Business email</span><b>DustysHandyServices@gmail.com</b></div><div className="setting-line"><span><MapPin size={16}/> Service area</span><b>Festus and surrounding areas, MO</b></div></div><div className="info-box"><strong>Calendar connection not active yet.</strong><p>We'll work on connecting your iPhone Calendar after the booking flow is in place. This preview does not read or change your personal calendar.</p></div></>;
 }
@@ -1380,7 +1468,7 @@ function ProposalModal({ job, onClose, onSend }) {
   </div>;
 }
 
-function BookingModal({onClose, onSave}) {
+function BookingModal({onClose, onSave, services = defaultServiceCatalog}) {
   const [form, setForm] = useState({customer:'', service:'Furniture assembly', date:'', time:'', address:'', phone:'', type:'Approval required', duration:'1', notes:''});
   const [photos, setPhotos] = useState([]);
   const [saving, setSaving] = useState(false);
@@ -1409,6 +1497,8 @@ function BookingModal({onClose, onSave}) {
 
 
 function CustomerBooking() {
+  const [services, setServices] = useState(defaultServiceCatalog);
+  useEffect(() => { let active = true; supabase.from('business_services').select('category,name,detail,typical').eq('active', true).order('sort_order').then(({data}) => { if (active && data?.length) setServices(data); }); return () => { active = false; }; }, []);
   const [form, setForm] = useState({ customer: '', phone: '', email: '', service: 'Grill assembly', date: '', time: '', street: '', city: '', state: '', zip: '', duration: '1', notes: '' });
   const [photos, setPhotos] = useState([]);
   const [submitted, setSubmitted] = useState(false);
@@ -1483,7 +1573,7 @@ function CustomerBooking() {
       {submitted ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>Thanks, {form.customer}!</h2><p>Your request has been sent to Dusty's Handy Services. It is not confirmed yet; Dusty will review it and contact you to confirm availability and details.</p><button className="primary" onClick={() => setSubmitted(false)}>Back to booking form</button></div> :
       <form className={`customer-form${validationAttempted ? ' validation-attempted' : ''}`} onSubmit={submit} noValidate>
         <div className="customer-form-heading"><div><h2>Request an appointment</h2><p>Fill in the details below to get started.</p></div><span className="service-mode">Owner approval required</span></div>
-        <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name} value={s.name}>{s.name}</option>)}</select><small className="customer-typical">{services.find(s=>s.name === form.service)?.typical}</small></label>
+        <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{Array.from(new Set(services.map(s => s.category))).map(category => <optgroup key={category} label={category}>{services.filter(s => s.category === category).map(service => <option key={service.name} value={service.name}>{service.name}</option>)}</optgroup>)}</select><small className="customer-typical">{services.find(s=>s.name === form.service)?.typical}</small></label>
         <div className="customer-grid"><label>Your name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Full name"/></label><label>Phone number<input required type="tel" value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Best number to reach you"/></label></div>
         <label>Email address <span className="optional">(optional)</span><input type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com"/></label>
         <label>Street address<input required autoComplete="street-address" value={form.street} onChange={e=>update('street',e.target.value)} placeholder="House number and street name"/></label>
