@@ -698,6 +698,10 @@ function ExpensesPage({ expenses, jobs, loading, onSave, onDelete }) {
 }
 
 
+function PageHeading({eyebrow, title, desc, action}) {
+  return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{desc}</p></div>{action}</div>;
+}
+
 function Dashboard({ jobs, pending, today, loading, onPage, onFilter, onView, onNew, onStatus, onAdjust, onPropose }) {
   const upcoming = jobs.slice(0, 4);
   return <>
