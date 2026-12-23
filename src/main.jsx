@@ -155,6 +155,8 @@ function App({ onSignOut }) {
   const [loadingInventory, setLoadingInventory] = useState(true);
   const [inventoryPurchases, setInventoryPurchases] = useState([]);
   const [loadingInventoryPurchases, setLoadingInventoryPurchases] = useState(true);
+  const [inventoryAdjustments, setInventoryAdjustments] = useState([]);
+  const [loadingInventoryAdjustments, setLoadingInventoryAdjustments] = useState(true);
   const [bookingMaterials, setBookingMaterials] = useState([]);
   const [loadingMaterials, setLoadingMaterials] = useState(true);
 
@@ -217,6 +219,19 @@ function App({ onSignOut }) {
       setLoadingInventoryPurchases(false);
     }
     loadInventoryPurchases();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function loadInventoryAdjustments() {
+      const { data, error } = await supabase.from('inventory_adjustments').select('*').order('created_at', { ascending: false });
+      if (!active) return;
+      if (error) setNotice('We could not load inventory adjustment history. Please refresh and try again.');
+      else setInventoryAdjustments(data || []);
+      setLoadingInventoryAdjustments(false);
+    }
+    loadInventoryAdjustments();
     return () => { active = false; };
   }, []);
 
@@ -336,6 +351,48 @@ function App({ onSignOut }) {
     setInventoryItems(current => current.map(entry => entry.id === updatedItem.id ? updatedItem : entry).sort((a,b) => a.name.localeCompare(b.name)));
     setInventoryPurchases(current => [savedPurchase,...current]);
     setNotice('Purchase recorded. ' + item.name + ' stock increased by ' + quantity + ', and its average cost is now ' + weightedCost.toFixed(2) + ' per item.');
+    setTimeout(() => setNotice(''),4000);
+    return true;
+  }
+
+  async function recordInventoryAdjustment(adjustment) {
+    const item = inventoryItems.find(entry => entry.id === adjustment.inventory_item_id);
+    const quantity = Number(adjustment.quantity);
+    const type = adjustment.adjustment_type;
+    const reason = String(adjustment.reason || '').trim();
+    if (!item || !['add','remove'].includes(type) || !Number.isFinite(quantity) || quantity <= 0 || !reason) {
+      setNotice('Choose an item, adjustment type, quantity, and reason.');
+      return false;
+    }
+    const currentStock = Number(item.quantity_on_hand || 0);
+    const nextStock = type === 'add' ? currentStock + quantity : currentStock - quantity;
+    if (nextStock < 0) {
+      setNotice('You cannot remove more stock than you currently have.');
+      return false;
+    }
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) { setNotice('Please sign in again before adjusting inventory.'); return false; }
+    const { data: savedAdjustment, error: adjustmentError } = await supabase.from('inventory_adjustments').insert({
+      owner_id:user.id,
+      inventory_item_id:item.id,
+      item_name:item.name,
+      adjustment_type:type,
+      quantity,
+      reason,
+      notes:String(adjustment.notes || '').trim() || null
+    }).select().single();
+    if (adjustmentError) { setNotice('We could not save that inventory adjustment. Please try again.'); return false; }
+    let updateQuery = supabase.from('inventory_items').update({ quantity_on_hand:nextStock, updated_at:new Date().toISOString() }).eq('id',item.id);
+    if (type === 'remove') updateQuery = updateQuery.gte('quantity_on_hand', quantity);
+    const { data: updatedItem, error: itemError } = await updateQuery.select().maybeSingle();
+    if (itemError || !updatedItem) {
+      await supabase.from('inventory_adjustments').delete().eq('id',savedAdjustment.id);
+      setNotice('Stock could not be updated. The adjustment record was rolled back; refresh inventory and try again.');
+      return false;
+    }
+    setInventoryItems(current => current.map(entry => entry.id === updatedItem.id ? updatedItem : entry).sort((a,b) => a.name.localeCompare(b.name)));
+    setInventoryAdjustments(current => [savedAdjustment,...current]);
+    setNotice((type === 'add' ? 'Added ' : 'Removed ') + quantity + ' from ' + item.name + '. Stock adjustment recorded; purchase cost and income were not changed.');
     setTimeout(() => setNotice(''),4000);
     return true;
   }
@@ -688,7 +745,7 @@ function App({ onSignOut }) {
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
-        {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} purchases={inventoryPurchases} loadingPurchases={loadingInventoryPurchases} onSave={saveInventoryItem} onRecordPurchase={recordInventoryPurchase}/>}
+        {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} purchases={inventoryPurchases} loadingPurchases={loadingInventoryPurchases} adjustments={inventoryAdjustments} loadingAdjustments={loadingInventoryAdjustments} onSave={saveInventoryItem} onRecordPurchase={recordInventoryPurchase} onRecordAdjustment={recordInventoryAdjustment}/>}
          {page === 'Tips' && <TipsPage tips={tips} jobs={jobs} loading={loadingTips} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
@@ -1667,7 +1724,7 @@ function PasswordRecovery() {
 }
 
 
-function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchases = false, onRecordPurchase }) {
+function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchases = false, onRecordPurchase, adjustments = [], loadingAdjustments = false, onRecordAdjustment }) {
   const blank={name:'',description:'',purchase_cost:'',selling_price:'',quantity_on_hand:'',reorder_level:'',barcode:''};
   const [form,setForm]=useState(blank);
   const [saving,setSaving]=useState(false);
@@ -1680,6 +1737,9 @@ function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchase
   const [purchaseForm,setPurchaseForm]=useState({inventory_item_id:'',purchase_date:new Date().toISOString().slice(0,10),quantity:'',total_cost:'',vendor:'',notes:''});
   const [purchaseSaving,setPurchaseSaving]=useState(false);
   const [showPurchaseHistory,setShowPurchaseHistory]=useState(false);
+  const [adjustmentForm,setAdjustmentForm]=useState({inventory_item_id:'',adjustment_type:'remove',quantity:'',reason:'damaged',notes:''});
+  const [adjustmentSaving,setAdjustmentSaving]=useState(false);
+  const [showAdjustmentHistory,setShowAdjustmentHistory]=useState(false);
   const videoRef=useRef(null);
   const scanControlsRef=useRef(null);
   const update=(key,value)=>setForm(current=>({...current,[key]:value}));
@@ -1782,6 +1842,13 @@ function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchase
     setPurchaseSaving(false);
     if(ok) setPurchaseForm(current=>({...current,quantity:'',total_cost:'',vendor:'',notes:''}));
   };
+  const submitAdjustment=async event=>{
+    event.preventDefault();
+    setAdjustmentSaving(true);
+    const ok=await onRecordAdjustment(adjustmentForm);
+    setAdjustmentSaving(false);
+    if(ok) setAdjustmentForm(current=>({...current,quantity:'',notes:''}));
+  };
   const edit=item=>{
     setEditingId(item.id);
     setForm({name:item.name||'',description:item.description||'',purchase_cost:String(item.purchase_cost??0),selling_price:String(item.selling_price??0),quantity_on_hand:String(item.quantity_on_hand??0),reorder_level:String(item.reorder_level??0),barcode:item.barcode||''});
@@ -1848,6 +1915,24 @@ function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchase
         <button className="primary" type="submit" disabled={purchaseSaving||!activeItems.length}>{purchaseSaving?'Saving purchase…':'Save purchase & update stock'}</button>
       </form>
     </div>
+    <div className="panel expense-form" style={{marginTop:18}}>
+      <div className="panel-title"><div><h3>Adjust inventory</h3><p>Correct stock for damaged, missing, found, or personally used items. Adjustments do not count as purchases, sales, income, or tips.</p></div></div>
+      <form onSubmit={submitAdjustment}>
+        <label>Inventory item<select required value={adjustmentForm.inventory_item_id} onChange={event=>setAdjustmentForm(current=>({...current,inventory_item_id:event.target.value}))}><option value="">Choose an item</option>{activeItems.map(item=><option key={item.id} value={item.id}>{item.name} · {Number(item.quantity_on_hand||0)} on hand</option>)}</select></label>
+        <div className="form-grid">
+          <label>Adjustment<select required value={adjustmentForm.adjustment_type} onChange={event=>setAdjustmentForm(current=>({...current,adjustment_type:event.target.value}))}><option value="remove">Remove stock</option><option value="add">Add stock</option></select></label>
+          <label>Quantity<input type="number" min="0.01" step="0.01" required value={adjustmentForm.quantity} onChange={event=>setAdjustmentForm(current=>({...current,quantity:event.target.value}))} placeholder="Enter quantity"/></label>
+          <label>Reason<select required value={adjustmentForm.reason} onChange={event=>setAdjustmentForm(current=>({...current,reason:event.target.value}))}><option value="damaged">Damaged</option><option value="missing">Missing / lost</option><option value="personal_use">Personal use</option><option value="found">Found / returned stock</option><option value="correction">Inventory count correction</option><option value="other">Other</option></select></label>
+        </div>
+        <label>Notes (optional)<textarea rows="2" value={adjustmentForm.notes} onChange={event=>setAdjustmentForm(current=>({...current,notes:event.target.value}))} placeholder="Add details about this adjustment"/></label>
+        <button className="primary" type="submit" disabled={adjustmentSaving||!activeItems.length}>{adjustmentSaving?'Saving adjustment…':'Save inventory adjustment'}</button>
+      </form>
+    </div>
+    <div className="section-head" style={{marginTop:24}}><div><h2>Adjustment history</h2><p>See why stock was added or removed.</p></div><button type="button" className="secondary" onClick={()=>setShowAdjustmentHistory(value=>!value)}>{showAdjustmentHistory?'Hide history':'View history'} ({adjustments.length})</button></div>
+    {showAdjustmentHistory&&(loadingAdjustments?<div className="empty">Loading adjustment history…</div>:adjustments.length?<div className="payment-list">{adjustments.map(adjustment=><div className="payment-row" key={adjustment.id}>
+      <span className="payment-row-main"><strong>{adjustment.item_name} · {adjustment.adjustment_type==='add'?'Stock added':'Stock removed'}</strong><small>{new Date(adjustment.created_at).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'})} · {Number(adjustment.quantity).toLocaleString('en-US',{maximumFractionDigits:2})} · {String(adjustment.reason||'other').replaceAll('_',' ')}</small>{adjustment.notes&&<small>{adjustment.notes}</small>}</span>
+      <span className="payment-row-balance"><strong>{adjustment.adjustment_type==='add'?'+':'−'}{Number(adjustment.quantity).toLocaleString('en-US',{maximumFractionDigits:2})}</strong><small>Stock change</small></span>
+    </div>)}</div>:<div className="empty">No inventory adjustments recorded yet.</div>)}
     <div className="section-head"><div><h2>Your products</h2><p>Update cost, customer price, or stock whenever you restock.</p></div><span>{activeItems.length} items</span></div>
     {loading?<div className="empty">Loading inventory…</div>:activeItems.length?<div className="payment-list">{activeItems.map(item=>{const low=Number(item.reorder_level||0)>0&&Number(item.quantity_on_hand||0)<=Number(item.reorder_level||0);return <div className="payment-row inventory-row" key={item.id}>
       <span className="payment-row-main"><strong>{item.name}</strong><small>{item.description||'No description'}</small><small>Cost {money(item.purchase_cost)} · Customer price {money(item.selling_price)} · Margin {money(Number(item.selling_price||0)-Number(item.purchase_cost||0))}</small>{item.barcode&&<small>Barcode: {item.barcode}</small>}</span>
