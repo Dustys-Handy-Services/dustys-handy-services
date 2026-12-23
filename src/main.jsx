@@ -314,6 +314,53 @@ function App({ onSignOut }) {
     setTimeout(() => setNotice(''),3500); return true;
   }
 
+  async function changeBookingMaterial(materialId, action, changes = {}) {
+    const material = bookingMaterials.find(entry => entry.id === materialId);
+    if (!material) { setNotice('That material entry could not be found. Refresh the booking and try again.'); return false; }
+    const job = jobs.find(entry => entry.id === material.booking_id);
+    const item = inventoryItems.find(entry => entry.id === material.inventory_item_id);
+    if (!job || !item) { setNotice('The linked job or inventory item could not be found.'); return false; }
+    const oldQuantity = Number(material.quantity || 0);
+    const oldCharge = Number(material.customer_charge || 0);
+    const removing = action === 'remove';
+    const nextQuantity = removing ? 0 : Number(changes.quantity);
+    if (!removing && (!Number.isFinite(nextQuantity) || nextQuantity <= 0)) { setNotice('Enter a valid quantity greater than zero.'); return false; }
+    const nextCharge = removing || !changes.charge_customer ? 0 : Number(material.unit_price || 0) * nextQuantity;
+    const currentStock = Number(item.quantity_on_hand || 0);
+    const stockDelta = oldQuantity - nextQuantity;
+    const nextStock = currentStock + stockDelta;
+    if (nextStock < 0) { setNotice(`Only ${currentStock} ${item.name} available to increase this material quantity.`); return false; }
+    const nextPrice = Number(job.price || 0) + (nextCharge - oldCharge);
+    const originalRow = {...material};
+    let materialResult;
+    if (removing) materialResult = await supabase.from('booking_materials').delete().eq('id',materialId);
+    else materialResult = await supabase.from('booking_materials').update({quantity:nextQuantity,customer_charge:nextCharge,notes:nextCharge > 0 ? 'Charged to customer' : 'Used on job; no additional customer charge'}).eq('id',materialId).select().single();
+    if (materialResult.error) { setNotice('The material entry could not be changed. Please try again.'); return false; }
+    const {error: bookingError} = await supabase.from('bookings').update({final_price:nextPrice}).eq('id',job.id);
+    if (bookingError) {
+      if (removing) await supabase.from('booking_materials').insert(originalRow);
+      else await supabase.from('booking_materials').update({quantity:oldQuantity,customer_charge:oldCharge,notes:originalRow.notes}).eq('id',materialId);
+      setNotice('The job total could not be updated. The material change was rolled back.'); return false;
+    }
+    let updatedStock = item;
+    if (stockDelta !== 0) {
+      const stockQuery = supabase.from('inventory_items').update({quantity_on_hand:nextStock,updated_at:new Date().toISOString()}).eq('id',item.id);
+      const {data,error} = stockDelta < 0 ? await stockQuery.gte('quantity_on_hand',-stockDelta).select().maybeSingle() : await stockQuery.select().single();
+      if (error || !data) {
+        await supabase.from('bookings').update({final_price:Number(job.price || 0)}).eq('id',job.id);
+        if (removing) await supabase.from('booking_materials').insert(originalRow);
+        else await supabase.from('booking_materials').update({quantity:oldQuantity,customer_charge:oldCharge,notes:originalRow.notes}).eq('id',materialId);
+        setNotice('Inventory could not be updated. The material change was rolled back; refresh and try again.'); return false;
+      }
+      updatedStock = data;
+    }
+    setInventoryItems(current => current.map(entry => entry.id === updatedStock.id ? updatedStock : entry));
+    setBookingMaterials(current => removing ? current.filter(entry => entry.id !== materialId) : current.map(entry => entry.id === materialId ? materialResult.data : entry));
+    setJobs(current => current.map(entry => entry.id === job.id ? {...entry,price:nextPrice} : entry));
+    setNotice(removing ? 'Material removed, inventory restored, and job total adjusted.' : 'Material updated, inventory and job total adjusted.');
+    setTimeout(() => setNotice(''),3500); return true;
+  }
+
   async function replyToBookingMessage(original, text) {
     const cleanMessage = String(text || '').trim();
     if (!cleanMessage) { setNotice('Enter a reply before sending.'); return false; }
@@ -585,7 +632,7 @@ function App({ onSignOut }) {
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} materials={bookingMaterials} inventoryItems={inventoryItems} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses || loadingMaterials || loadingInventory}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
         {page === 'Messages' && <MessagesPage messages={bookingMessages} jobs={jobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -902,7 +949,7 @@ function CalendarPage({ jobs, loading, onView }) {
   </div>;
 }
 
-function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], payments = [], onSaveTip, onComplete, onNew, onAdjust, onPropose, inventoryItems = [], materials = [], onAddMaterial}) {
+function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], payments = [], onSaveTip, onComplete, onNew, onAdjust, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
   const filters = [
@@ -919,7 +966,7 @@ function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBook
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = jobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose} inventoryItems={inventoryItems} materials={materials} onAddMaterial={onAddMaterial}/>;
+  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose} inventoryItems={inventoryItems} materials={materials} onAddMaterial={onAddMaterial} onChangeMaterial={onChangeMaterial}/>;
   return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
 
@@ -954,7 +1001,7 @@ function PaymentsPage({ jobs, payments = [], loading, loadingPayments, onView })
     {loadingPayments ? <div className="empty">Loading payment history…</div> : payments.length ? <div className="payment-list">{payments.map(item => { const job = jobs.find(entry => entry.id === item.booking_id); return <div className="payment-row" key={item.id}><span className="payment-row-main"><strong>{job?.customer || 'Booking'}</strong><small>{job ? job.service + ' · ' : ''}{item.payment_date || 'Historical date not recorded'} · {item.payment_method}</small>{item.is_historical && <small>Opening balance transferred from previous records</small>}</span><span className="payment-row-balance"><strong>${Number(item.amount).toFixed(2)}</strong></span></div>; })}</div> : <div className="empty">No individual payments recorded yet.</div>}
   </>;
 }
-function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial}) {
+function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
   const [showCompletionMessage, setShowCompletionMessage] = useState(false);
   const [mileageInput, setMileageInput] = useState(String(job.businessMiles || 0));
   const [savingMileage, setSavingMileage] = useState(false);
@@ -979,6 +1026,10 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
   const [materialQuantity, setMaterialQuantity] = useState('1');
   const [chargeCustomer, setChargeCustomer] = useState(true);
   const [savingMaterial, setSavingMaterial] = useState(false);
+  const [editingMaterialId, setEditingMaterialId] = useState(null);
+  const [editMaterialQuantity, setEditMaterialQuantity] = useState('1');
+  const [editMaterialCharge, setEditMaterialCharge] = useState(true);
+  const [savingMaterialChange, setSavingMaterialChange] = useState(false);
   const [completionMessage, setCompletionMessage] = useState("Hi " + job.customer + ", thanks for choosing Dusty's Handy Services! Your " + job.service + " has been completed. Final total: $" + Number(job.price || 0).toFixed(2) + ". We appreciate your business and hope to help you again!");
   const pending = job.status === 'Needs approval';
   const awaiting = job.status === 'Awaiting customer approval';
@@ -1050,7 +1101,7 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
       </section>
       <section className="panel details-panel details-wide"><h3>Materials &amp; products</h3>
         <p className="payment-help">Add items from inventory. Stock is reduced automatically and the item cost is tracked as COGS. Charged items are added to the customer’s job total; included items are recorded without an extra charge.</p>
-        {jobMaterials.length > 0 && <div className="job-expense-history">{jobMaterials.map(item => <p key={item.id}><span>{item.item_name} · Qty {Number(item.quantity)} · Cost ${((Number(item.unit_cost || 0) * Number(item.quantity || 0))).toFixed(2)} · {Number(item.customer_charge || 0) > 0 ? 'Charged' : 'Included'}</span><strong>${Number(item.customer_charge || 0).toFixed(2)}</strong></p>)}</div>}
+        {jobMaterials.length > 0 && <div className="job-expense-history">{jobMaterials.map(item => <div key={item.id} className="job-material-entry"><p><span>{item.item_name} · Qty {Number(item.quantity)} · Cost ${((Number(item.unit_cost || 0) * Number(item.quantity || 0))).toFixed(2)} · {Number(item.customer_charge || 0) > 0 ? 'Charged' : 'Included'}</span><strong>${Number(item.customer_charge || 0).toFixed(2)}</strong></p>{editingMaterialId === item.id ? <div className="job-material-edit"><label className="payment-input-label">Quantity<input type="number" min="0.01" step="0.01" value={editMaterialQuantity} onChange={event => setEditMaterialQuantity(event.target.value)}/></label><label className="payment-input-label" style={{display:'flex',alignItems:'center',gap:10}}><input type="checkbox" checked={editMaterialCharge} onChange={event => setEditMaterialCharge(event.target.checked)} style={{width:18,height:18}}/> Charge customer at saved selling price</label><div className="details-contact-actions"><button className="primary payment-save" disabled={savingMaterialChange || !Number.isFinite(Number(editMaterialQuantity)) || Number(editMaterialQuantity) <= 0} onClick={async()=>{setSavingMaterialChange(true);const ok=await onChangeMaterial(item.id,'edit',{quantity:editMaterialQuantity,charge_customer:editMaterialCharge});setSavingMaterialChange(false);if(ok)setEditingMaterialId(null);}}>{savingMaterialChange?'Saving…':'Save changes'}</button><button className="secondary" onClick={()=>setEditingMaterialId(null)} disabled={savingMaterialChange}>Cancel</button></div></div> : <div className="details-contact-actions"><button className="secondary" onClick={()=>{setEditingMaterialId(item.id);setEditMaterialQuantity(String(item.quantity));setEditMaterialCharge(Number(item.customer_charge || 0)>0);}}>Edit</button><button className="secondary" onClick={async()=>{if(window.confirm('Remove this material from the job? Its quantity will be returned to inventory and any customer charge will be removed.')){setSavingMaterialChange(true);await onChangeMaterial(item.id,'remove');setSavingMaterialChange(false);}}} disabled={savingMaterialChange}>Remove</button></div>}</div>)}</div>}
         <form onSubmit={saveJobMaterial}>
           <label className="payment-input-label">Inventory item<select required value={materialItemId} onChange={event => setMaterialItemId(event.target.value)}><option value="">Choose a product…</option>{inventoryItems.filter(item => Number(item.quantity_on_hand || 0) > 0).map(item => <option key={item.id} value={item.id}>{item.name} · {Number(item.quantity_on_hand)} in stock · ${Number(item.selling_price || 0).toFixed(2)} each</option>)}</select></label>
           <label className="payment-input-label">Quantity used<input type="number" min="0.01" step="0.01" required value={materialQuantity} onChange={event => setMaterialQuantity(event.target.value)}/></label>
