@@ -286,3 +286,5 @@
 .inactive-mode{background:#f0f0f0;color:#666}
 .text-button{border:0;background:none;color:var(--muted);font:inherit;font-size:12px;padding:7px;cursor:pointer}
 @media(max-width:640px){.service-manager-actions{align-items:flex-start}.managed-service{flex-wrap:wrap}.managed-service-info{min-width:calc(100% - 48px)}.managed-service-actions{width:100%;justify-content:flex-start;padding-left:44px}.service-category{padding:14px}.service-edit-form{padding:15px}}
+
+.customer-service-details{margin-top:9px;padding:11px 12px;background:#f5f8f5;border:1px solid #e3ebe4;border-radius:8px}.customer-service-details strong{display:block;font-size:11px;font-weight:800;color:#35483a}.customer-service-details p{font-size:11px;line-height:1.5;color:#657568;margin:5px 0 0}.customer-service-details small{display:block;font-size:10px;line-height:1.45;color:#7b897e;margin-top:6px}
