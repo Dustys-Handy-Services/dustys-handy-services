@@ -265,3 +265,24 @@
 .dashboard-section .job-list{min-height:72px}
 @media(max-width:900px){.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:640px){.dashboard-section{margin-bottom:20px}.dashboard-section .section-head{align-items:flex-start;gap:10px}.dashboard-section .section-head .text-button{white-space:nowrap}.needs-attention{gap:9px}.needs-attention>div{flex-basis:100%}.needs-attention .text-button{padding:5px 0}}
+
+/* Service catalog manager */
+.service-manager-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 18px;color:var(--muted);font-size:13px}
+.service-edit-form{margin-bottom:18px;padding:20px}
+.service-edit-form>label{display:flex;flex-direction:column;gap:7px;margin:12px 0;font-size:13px;font-weight:600}
+.service-edit-form input,.service-edit-form select{width:100%;min-width:0;border:1px solid var(--line);border-radius:10px;padding:11px 12px;background:var(--surface);color:var(--text);font:inherit}
+.service-category{padding:18px;margin-bottom:14px}
+.service-category-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.service-category-heading h3{margin:0 0 4px;font-size:16px}
+.service-category-heading small,.service-empty{color:var(--muted);font-size:12px}
+.managed-service{display:flex;align-items:flex-start;gap:12px;padding:15px 0;border-bottom:1px solid var(--line)}
+.managed-service:last-child{border-bottom:0;padding-bottom:0}
+.managed-service.inactive{opacity:.62}
+.managed-service-info{flex:1;min-width:0}
+.managed-service-info strong{display:block;font-size:14px}
+.managed-service-info p{margin:4px 0;color:var(--muted);font-size:13px}
+.managed-service-info>small{display:block;color:var(--muted);font-size:12px;margin:4px 0 8px}
+.managed-service-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;justify-content:flex-end}
+.inactive-mode{background:#f0f0f0;color:#666}
+.text-button{border:0;background:none;color:var(--muted);font:inherit;font-size:12px;padding:7px;cursor:pointer}
+@media(max-width:640px){.service-manager-actions{align-items:flex-start}.managed-service{flex-wrap:wrap}.managed-service-info{min-width:calc(100% - 48px)}.managed-service-actions{width:100%;justify-content:flex-start;padding-left:44px}.service-category{padding:14px}.service-edit-form{padding:15px}}
