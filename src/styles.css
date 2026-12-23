@@ -199,3 +199,52 @@
 
 /* Inventory management */
 .inventory-row{cursor:default}.inventory-row:hover{border-color:#e4eae6}
+
+
+/* Simplified inventory navigation and product detail views */
+.inventory-tabs{display:flex;gap:7px;overflow-x:auto;padding:4px 0 12px;margin:4px 0 18px;border-bottom:1px solid #e5ebe6}
+.inventory-tabs button{flex:none;border:1px solid #e1e8e2;border-radius:9px;background:#fff;color:#65736a;padding:9px 13px;font:700 12px inherit;cursor:pointer;white-space:nowrap}
+.inventory-tabs button.active{background:#203c2e;border-color:#203c2e;color:#fff}
+.inventory-tabs button span{display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 5px;margin-left:6px;border-radius:20px;background:#edf2ed;color:#52665a;font-size:10px}
+.inventory-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0 14px}
+.inventory-toolbar h2,.inventory-detail-heading h2{font:800 18px Manrope;margin:0;color:#29392f}
+.inventory-toolbar p,.inventory-detail-heading p{font-size:11px;color:#849087;margin:5px 0 0}
+.inventory-toolbar>div:last-child{display:flex;gap:8px}
+.inventory-product-list{display:flex;flex-direction:column;gap:9px}
+.inventory-product-card{display:flex;align-items:center;gap:12px;width:100%;padding:14px;background:#fff;border:1px solid #e4eae6;border-radius:12px;text-align:left;color:inherit;cursor:pointer;min-width:0}
+.inventory-product-card:hover{border-color:#aab9af;box-shadow:0 4px 14px rgba(24,45,34,.06)}
+.inventory-product-icon{width:40px;height:40px;flex:none;border-radius:10px;background:#eef4ef;color:#496b52;display:grid;place-items:center}
+.inventory-product-info{display:flex;flex:1;min-width:0;flex-direction:column;gap:4px}
+.inventory-product-info strong{font-size:13px;color:#2d3c32}
+.inventory-product-info small{font-size:10px;color:#7b887f;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.inventory-product-stock{display:flex;flex:none;flex-direction:column;align-items:flex-end;gap:3px}
+.inventory-product-stock strong{font-size:14px;color:#2d3c32}
+.inventory-product-stock small{font-size:9px;color:#7b887f}
+.inventory-detail{background:#fff;border:1px solid #e5ebe6;border-radius:13px;padding:17px;margin-top:6px}
+.inventory-back{border:0;background:none;color:#4d6c54;font-size:12px;font-weight:700;padding:4px 0 13px;cursor:pointer}
+.inventory-detail-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.inventory-detail-heading h2{font-size:21px;margin-top:4px}
+.inventory-detail-heading .eyebrow{font-size:9px}
+.inventory-detail .payment-summary-grid{margin:18px 0}
+.inventory-detail .payment-summary-card{padding:14px}
+.inventory-detail .payment-summary-card strong{font-size:21px}
+.inventory-barcode{font-size:11px;color:#7b887f;background:#f7f9f7;border-radius:7px;padding:9px 11px}
+.inventory-form{margin:10px 0 18px}
+.inventory-scanner{margin-top:12px;padding:12px;border:1px solid #dce5df;border-radius:12px}
+.inventory-scanner video{display:block;width:100%;max-height:280px;object-fit:cover;border-radius:8px;background:#111;margin:8px 0}
+.inventory-restock{margin-top:12px;background:#f8faf9}
+.inventory-summary{margin-bottom:14px}
+@media(max-width:600px){
+ .inventory-toolbar{align-items:flex-start}
+ .inventory-toolbar h2{font-size:16px}
+ .inventory-toolbar .secondary{padding:9px 10px;font-size:11px}
+ .inventory-product-card{gap:9px;padding:11px}
+ .inventory-product-icon{width:35px;height:35px}
+ .inventory-product-info small{max-width:190px}
+ .inventory-detail{padding:13px}
+ .inventory-detail-heading{flex-direction:column}
+ .inventory-detail-heading .secondary{width:100%;justify-content:center}
+ .inventory-detail .payment-summary-grid{grid-template-columns:1fr 1fr;gap:8px}
+ .inventory-detail .payment-summary-card:last-child{grid-column:1/-1}
+ .inventory-tabs button{padding:8px 11px;font-size:11px}
+}
