@@ -655,8 +655,10 @@ function BusinessOverview({ jobs, payments, tips, expenses, materials = [], inve
   const costs = period => total(expenses, 'expense_date', period, false);
   const materialInPeriod = period => materials.filter(item => period === 'all' || isInPeriod(String(item.created_at || '').slice(0,10), period));
   const productSales = period => materialInPeriod(period).reduce((sum,item) => sum + Number(item.customer_charge || 0), 0);
-  const cogs = period => materialInPeriod(period).reduce((sum,item) => sum + Number(item.unit_cost || 0) * Number(item.quantity || 0), 0);
-  const productGrossProfit = period => productSales(period) - cogs(period);
+  const productCogs = period => materialInPeriod(period).filter(item => Number(item.customer_charge || 0) > 0).reduce((sum,item) => sum + Number(item.unit_cost || 0) * Number(item.quantity || 0), 0);
+  const includedMaterialCost = period => materialInPeriod(period).filter(item => Number(item.customer_charge || 0) <= 0).reduce((sum,item) => sum + Number(item.unit_cost || 0) * Number(item.quantity || 0), 0);
+  const totalMaterialCogs = period => productCogs(period) + includedMaterialCost(period);
+  const productGrossProfit = period => productSales(period) - productCogs(period);
   const inventoryAtCost = inventoryItems.reduce((sum,item) => sum + Number(item.purchase_cost || 0) * Number(item.quantity_on_hand || 0), 0);
   const potentialInventorySales = inventoryItems.reduce((sum,item) => sum + Number(item.selling_price || 0) * Number(item.quantity_on_hand || 0), 0);
   const money = value => '$' + Number(value || 0).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
@@ -673,9 +675,11 @@ function BusinessOverview({ jobs, payments, tips, expenses, materials = [], inve
           {label:'Earned service income',value:earned(period.key),note:'Completed jobs by scheduled date'},
           {label:'Payments received',value:received(period.key),note:'Actual customer payments'},
           {label:'Tips',value:tipIncome(period.key),note:'Tracked separately'},
-          {label:'Product sales',value:productSales(period.key),note:'Inventory items charged to jobs'},
-          {label:'COGS',value:cogs(period.key),note:'Cost of inventory used or sold'},
-          {label:'Product gross profit',value:productGrossProfit(period.key),note:'Product sales minus COGS'},
+          {label:'Product sales',value:productSales(period.key),note:'Inventory items charged to customers'},
+          {label:'Product COGS',value:productCogs(period.key),note:'Cost of inventory items sold'},
+          {label:'Product gross profit',value:productGrossProfit(period.key),note:'Product sales minus product COGS'},
+          {label:'Included materials (job costs)',value:includedMaterialCost(period.key),note:'Inventory used on jobs without an extra customer charge'},
+          {label:'Total materials COGS',value:totalMaterialCogs(period.key),note:'Product COGS plus included job materials'},
           {label:'Expenses',value:costs(period.key),note:'Recorded business costs'},
           {label:'Net cash profit',value:received(period.key) + tipIncome(period.key) - costs(period.key),note:'Payments + tips − expenses'}
         ];
