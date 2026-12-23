@@ -746,7 +746,7 @@ function App({ onSignOut }) {
       <header className="topbar"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Menu"><Menu/></button><div className="crumb">Workspace <ChevronRight size={14}/> <strong>{page}</strong></div><div className="top-actions"><a className="customer-preview-link" href="?book">Customer page</a><span className="today-label">OWNER VIEW</span><button className="primary small" onClick={() => setShowForm(true)}><Plus size={16}/> New booking</button></div></header>
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
-        {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} messages={bookingMessages} inventoryItems={inventoryItems} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} materials={bookingMaterials} inventoryItems={inventoryItems} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses || loadingMaterials || loadingInventory}/>}
         {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
         {page === 'Messages' && <MessagesPage messages={bookingMessages} jobs={jobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -924,22 +924,38 @@ function PageHeading({eyebrow, title, desc, action}) {
   return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{desc}</p></div>{action}</div>;
 }
 
-function Dashboard({ jobs, pending, today, loading, onPage, onFilter, onView, onNew, onStatus, onAdjust, onPropose }) {
-  const upcoming = jobs.slice(0, 4);
+function Dashboard({ jobs, pending, today, loading, messages=[], inventoryItems=[], onPage, onFilter, onView, onNew, onStatus, onAdjust, onPropose }) {
+  const todayKey = (() => { const now = new Date(); return [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-'); })();
+  const activeJobs = jobs.filter(job => !['Declined','Completed'].includes(job.status) && job.rawDate);
+  const scheduledToday = activeJobs.filter(job => job.rawDate === todayKey).sort((a,b) => String(a.rawTime||'').localeCompare(String(b.rawTime||'')));
+  const upcoming = activeJobs.filter(job => job.rawDate > todayKey).sort((a,b) => (String(a.rawDate)+String(a.rawTime||'')).localeCompare(String(b.rawDate)+String(b.rawTime||''))).slice(0,4);
+  const awaitingCustomer = jobs.filter(job => job.proposalStatus === 'awaiting_customer').length;
+  const newMessages = messages.filter(message => message.sender === 'customer' && message.status === 'new').length;
+  const lowStock = inventoryItems.filter(item => item.active !== false && Number(item.reorder_level||0) > 0 && Number(item.quantity_on_hand||0) <= Number(item.reorder_level||0));
   return <>
     <PageHeading eyebrow="YOUR BUSINESS AT A GLANCE" title="Good to see you." desc="Here's what's happening with Dusty's Handy Services." action={<button className="primary" onClick={onNew}><Plus size={17}/> Add booking</button>}/>
-    <div className="welcome-strip"><div className="welcome-icon"><Hammer size={22}/></div><div><strong>Let's get to work.</strong><span>Keep your jobs, schedule, and customers in one place.</span></div><span className="welcome-tag">BETA PREVIEW</span></div>
-    <div className="needs-attention"><div><strong>Needs attention</strong><span>{pending + jobs.filter(j => j.proposalStatus === 'awaiting_customer').length} item(s) to review</span></div><button className="text-button" onClick={() => onFilter('Needs approval')}>Review new requests <ArrowUpRight size={15}/></button><button className="text-button" onClick={() => onFilter('Awaiting customer')}>Check revised offers <ArrowUpRight size={15}/></button></div>
+    <div className="welcome-strip"><div className="welcome-icon"><Hammer size={22}/></div><div><strong>Let's get to work.</strong><span>A quick look at today's work and anything that needs your attention.</span></div><span className="welcome-tag">OWNER VIEW</span></div>
+    <div className="needs-attention"><div><strong>Needs attention</strong><span>{pending + awaitingCustomer + newMessages} item(s) to review</span></div>
+      <button className="text-button" onClick={() => onFilter('Needs approval')}>New requests ({pending}) <ArrowUpRight size={15}/></button>
+      <button className="text-button" onClick={() => onFilter('Awaiting customer')}>Revised offers ({awaitingCustomer}) <ArrowUpRight size={15}/></button>
+      <button className="text-button" onClick={() => onPage('Messages')}>New messages ({newMessages}) <ArrowUpRight size={15}/></button>
+    </div>
     <div className="stats-grid">
       <Stat icon={CalendarCheck} label="Today's jobs" value={today} note="On your schedule" onClick={() => onFilter('Today')}/>
       <Stat icon={ClipboardList} label="Needs your approval" value={pending} note="Customer requests" alert={pending > 0} onClick={() => onFilter('Needs approval')}/>
       <Stat icon={Users} label="Total bookings" value={jobs.length} note="All appointments" onClick={() => onFilter('All')}/>
-      <Stat icon={Clock3} label="Awaiting customer" value={jobs.filter(j => j.proposalStatus === 'awaiting_customer').length} note="Revised offers sent" onClick={() => onFilter('Awaiting customer')}/>
+      <Stat icon={Package} label="Low-stock items" value={lowStock.length} note="Inventory reminders" alert={lowStock.length > 0} onClick={() => onPage('Inventory')}/>
     </div>
-    <div className="section-head"><div><h2>Upcoming bookings</h2><p>Your next scheduled work</p></div><button className="text-button" onClick={() => onPage('Bookings')}>View all <ArrowUpRight size={15}/></button></div>
-    <div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : upcoming.length ? upcoming.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onView}/>) : <Empty/>}</div>
-    <div className="bottom-grid"><div className="panel quick-panel"><div className="panel-title"><div><h3>Quick actions</h3><p>Common things you'll do</p></div></div><button className="quick-action" onClick={onNew}><span className="quick-icon"><Plus/></span><span><b>Create a booking</b><small>Add a customer appointment</small></span><ChevronRight/></button><button className="quick-action" onClick={() => onPage('Services')}><span className="quick-icon"><Wrench/></span><span><b>Manage services</b><small>Set what customers can book</small></span><ChevronRight/></button></div>
-      <div className="panel hours-panel"><div className="panel-title"><div><h3>Working hours</h3><p>Your current weekly availability</p></div><Clock3 size={18}/></div><div className="hours-row"><span>Mon, Tue, Thu, Fri</span><b>9–2 · 5–10</b></div><div className="hours-row"><span>Wednesday</span><b>10–2 · 5–10</b></div><div className="hours-row"><span>Saturday & Sunday</span><b>Flexible</b></div><small className="muted">Calendar sync will be configured in a later step.</small></div></div>
+    <div className="dashboard-section">
+      <div className="section-head"><div><h2>Today's schedule</h2><p>{scheduledToday.length ? 'Your jobs scheduled for today, in time order.' : 'No active jobs scheduled for today.'}</p></div><button className="text-button" onClick={() => onFilter('Today')}>Open calendar <ArrowUpRight size={15}/></button></div>
+      <div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : scheduledToday.length ? scheduledToday.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onView}/>) : <div className="empty"><CalendarDays size={23}/><strong>Nothing scheduled today</strong><span>New approved bookings will show up here.</span></div>}</div>
+    </div>
+    <div className="dashboard-section">
+      <div className="section-head"><div><h2>Coming up</h2><p>Your next scheduled jobs, in date order.</p></div><button className="text-button" onClick={() => onPage('Bookings')}>View all <ArrowUpRight size={15}/></button></div>
+      <div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : upcoming.length ? upcoming.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onView}/>) : <div className="empty"><CalendarCheck size={23}/><strong>No upcoming jobs on the calendar</strong><span>Future bookings will appear here once scheduled.</span></div>}</div>
+    </div>
+    <div className="bottom-grid"><div className="panel quick-panel"><div className="panel-title"><div><h3>Quick actions</h3><p>Common things you'll do</p></div></div><button className="quick-action" onClick={onNew}><span className="quick-icon"><Plus/></span><span><b>Create a booking</b><small>Add a customer appointment</small></span><ChevronRight/></button><button className="quick-action" onClick={() => onPage('Services')}><span className="quick-icon"><Wrench/></span><span><b>Manage services</b><small>Set what customers can book</small></span><ChevronRight/></button><button className="quick-action" onClick={() => onPage('Inventory')}><span className="quick-icon"><Package/></span><span><b>Check inventory</b><small>{lowStock.length ? lowStock.length+' item(s) at or below restock level' : 'Review products and stock levels'}</small></span><ChevronRight/></button></div>
+      <div className="panel hours-panel"><div className="panel-title"><div><h3>Working hours</h3><p>Your current weekly availability</p></div><Clock3 size={18}/></div><div className="hours-row"><span>Mon, Tue, Thu, Fri</span><b>9–2 · 5–10</b></div><div className="hours-row"><span>Wednesday</span><b>10–2 · 5–10</b></div><div className="hours-row"><span>Saturday & Sunday</span><b>Flexible</b></div><small className="muted">Manage your availability in Settings.</small></div></div>
   </>;
 }
 
