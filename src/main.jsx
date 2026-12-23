@@ -153,6 +153,8 @@ function App({ onSignOut }) {
   const [loadingMessages, setLoadingMessages] = useState(true);
   const [inventoryItems, setInventoryItems] = useState([]);
   const [loadingInventory, setLoadingInventory] = useState(true);
+  const [inventoryPurchases, setInventoryPurchases] = useState([]);
+  const [loadingInventoryPurchases, setLoadingInventoryPurchases] = useState(true);
   const [bookingMaterials, setBookingMaterials] = useState([]);
   const [loadingMaterials, setLoadingMaterials] = useState(true);
 
@@ -202,6 +204,19 @@ function App({ onSignOut }) {
       setLoadingInventory(false);
     }
     loadInventory();
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function loadInventoryPurchases() {
+      const { data, error } = await supabase.from('inventory_purchases').select('*').order('purchase_date', { ascending: false }).order('created_at', { ascending: false });
+      if (!active) return;
+      if (error) setNotice('We could not load inventory purchase history. Please refresh and try again.');
+      else setInventoryPurchases(data || []);
+      setLoadingInventoryPurchases(false);
+    }
+    loadInventoryPurchases();
     return () => { active = false; };
   }, []);
 
@@ -288,6 +303,41 @@ function App({ onSignOut }) {
     if (error) { setNotice('We could not save that inventory item. Please try again.'); return false; }
     setInventoryItems(current => item.id ? current.map(entry => entry.id === data.id ? data : entry).sort((a,b) => a.name.localeCompare(b.name)) : [...current,data].sort((a,b) => a.name.localeCompare(b.name)));
     setNotice(item.id ? 'Inventory item updated.' : 'Inventory item added.'); setTimeout(() => setNotice(''),2600); return true;
+  }
+
+  async function recordInventoryPurchase(purchase) {
+    const item = inventoryItems.find(entry => entry.id === purchase.inventory_item_id);
+    const quantity = Number(purchase.quantity);
+    const totalCost = Number(purchase.total_cost);
+    if (!item || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(totalCost) || totalCost < 0) { setNotice('Choose an inventory item and enter a valid quantity and total cost.'); return false; }
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) { setNotice('Please sign in again before recording an inventory purchase.'); return false; }
+    const oldQuantity = Number(item.quantity_on_hand || 0);
+    const oldUnitCost = Number(item.purchase_cost || 0);
+    const newQuantity = oldQuantity + quantity;
+    const unitCost = totalCost / quantity;
+    const weightedCost = newQuantity > 0 ? ((oldQuantity * oldUnitCost) + totalCost) / newQuantity : unitCost;
+    const { data: savedPurchase, error: purchaseError } = await supabase.from('inventory_purchases').insert({
+      owner_id:user.id, inventory_item_id:item.id, item_name:item.name,
+      purchase_date:purchase.purchase_date || new Date().toISOString().slice(0,10),
+      quantity, total_cost:totalCost, unit_cost:unitCost,
+      vendor:String(purchase.vendor || '').trim() || null,
+      notes:String(purchase.notes || '').trim() || null
+    }).select().single();
+    if (purchaseError) { setNotice('We could not save that purchase. Please try again.'); return false; }
+    const { data: updatedItem, error: itemError } = await supabase.from('inventory_items').update({
+      quantity_on_hand:newQuantity, purchase_cost:weightedCost, updated_at:new Date().toISOString()
+    }).eq('id',item.id).select().single();
+    if (itemError || !updatedItem) {
+      await supabase.from('inventory_purchases').delete().eq('id',savedPurchase.id);
+      setNotice('The inventory item could not be updated. The purchase record was rolled back; please try again.');
+      return false;
+    }
+    setInventoryItems(current => current.map(entry => entry.id === updatedItem.id ? updatedItem : entry).sort((a,b) => a.name.localeCompare(b.name)));
+    setInventoryPurchases(current => [savedPurchase,...current]);
+    setNotice('Purchase recorded. ' + item.name + ' stock increased by ' + quantity + ', and its average cost is now ' + weightedCost.toFixed(2) + ' per item.');
+    setTimeout(() => setNotice(''),4000);
+    return true;
   }
 
   async function addBookingMaterial(material) {
@@ -638,7 +688,7 @@ function App({ onSignOut }) {
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
-        {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} onSave={saveInventoryItem}/>}
+        {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} purchases={inventoryPurchases} loadingPurchases={loadingInventoryPurchases} onSave={saveInventoryItem} onRecordPurchase={recordInventoryPurchase}/>}
          {page === 'Tips' && <TipsPage tips={tips} jobs={jobs} loading={loadingTips} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services/>}
         {page === 'Settings' && <SettingsPage/>}
@@ -1617,7 +1667,7 @@ function PasswordRecovery() {
 }
 
 
-function InventoryPage({ items, loading, onSave }) {
+function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchases = false, onRecordPurchase }) {
   const blank={name:'',description:'',purchase_cost:'',selling_price:'',quantity_on_hand:'',reorder_level:'',barcode:''};
   const [form,setForm]=useState(blank);
   const [saving,setSaving]=useState(false);
@@ -1627,6 +1677,9 @@ function InventoryPage({ items, loading, onSave }) {
   const [restockItem,setRestockItem]=useState(null);
   const [restockAmount,setRestockAmount]=useState('');
   const [restocking,setRestocking]=useState(false);
+  const [purchaseForm,setPurchaseForm]=useState({inventory_item_id:'',purchase_date:new Date().toISOString().slice(0,10),quantity:'',total_cost:'',vendor:'',notes:''});
+  const [purchaseSaving,setPurchaseSaving]=useState(false);
+  const [showPurchaseHistory,setShowPurchaseHistory]=useState(false);
   const videoRef=useRef(null);
   const scanControlsRef=useRef(null);
   const update=(key,value)=>setForm(current=>({...current,[key]:value}));
@@ -1722,6 +1775,13 @@ function InventoryPage({ items, loading, onSave }) {
     setSaving(false);
     if(ok){setForm(blank);setEditingId(null);setScanMessage('');}
   };
+  const submitPurchase=async event=>{
+    event.preventDefault();
+    setPurchaseSaving(true);
+    const ok=await onRecordPurchase(purchaseForm);
+    setPurchaseSaving(false);
+    if(ok) setPurchaseForm(current=>({...current,quantity:'',total_cost:'',vendor:'',notes:''}));
+  };
   const edit=item=>{
     setEditingId(item.id);
     setForm({name:item.name||'',description:item.description||'',purchase_cost:String(item.purchase_cost??0),selling_price:String(item.selling_price??0),quantity_on_hand:String(item.quantity_on_hand??0),reorder_level:String(item.reorder_level??0),barcode:item.barcode||''});
@@ -1773,12 +1833,32 @@ function InventoryPage({ items, loading, onSave }) {
       <div className="price-preview"><span>Estimated margin per item</span><strong>{money(Number(form.selling_price||0)-Number(form.purchase_cost||0))}</strong><small>Customer price minus your purchase cost. This is not counted as a tip.</small></div>
       <div className="modal-actions"><button className="primary" type="submit" disabled={saving}>{saving?'Saving…':editingId?'Save changes':<><Plus size={16}/> Add item</>}</button>{editingId&&<button className="secondary" type="button" onClick={()=>{setForm(blank);setEditingId(null);setScanMessage('');}}>Cancel</button>}</div>
     </form>
+    <div className="panel expense-form" style={{marginTop:18}}>
+      <div className="panel-title"><div><h3>Record an inventory purchase</h3><p>Log what you bought, and we'll update stock and your average cost automatically.</p></div></div>
+      <form onSubmit={submitPurchase}>
+        <label>Inventory item<select required value={purchaseForm.inventory_item_id} onChange={event=>setPurchaseForm(current=>({...current,inventory_item_id:event.target.value}))}><option value="">Choose an item</option>{activeItems.map(item=><option key={item.id} value={item.id}>{item.name} · {Number(item.quantity_on_hand||0)} on hand</option>)}</select></label>
+        <div className="form-grid">
+          <label>Purchase date<input type="date" required value={purchaseForm.purchase_date} onChange={event=>setPurchaseForm(current=>({...current,purchase_date:event.target.value}))}/></label>
+          <label>Quantity purchased<input type="number" min="0.01" step="0.01" required value={purchaseForm.quantity} onChange={event=>setPurchaseForm(current=>({...current,quantity:event.target.value}))} placeholder="How many?"/></label>
+          <label>Total amount paid ($)<input type="number" min="0" step="0.01" required value={purchaseForm.total_cost} onChange={event=>setPurchaseForm(current=>({...current,total_cost:event.target.value}))} placeholder="Total receipt cost"/></label>
+          <label>Store / vendor (optional)<input value={purchaseForm.vendor} onChange={event=>setPurchaseForm(current=>({...current,vendor:event.target.value}))} placeholder="Example: Home Depot"/></label>
+        </div>
+        <label>Notes (optional)<textarea rows="2" value={purchaseForm.notes} onChange={event=>setPurchaseForm(current=>({...current,notes:event.target.value}))} placeholder="Receipt details, sale price, etc."/></label>
+        {purchaseForm.quantity!==''&&purchaseForm.total_cost!==''&&Number(purchaseForm.quantity)>0&&<div className="price-preview"><span>Cost per item for this purchase</span><strong>{money(Number(purchaseForm.total_cost)/Number(purchaseForm.quantity))}</strong><small>Your inventory's average cost will be recalculated using the existing stock and this purchase.</small></div>}
+        <button className="primary" type="submit" disabled={purchaseSaving||!activeItems.length}>{purchaseSaving?'Saving purchase…':'Save purchase & update stock'}</button>
+      </form>
+    </div>
     <div className="section-head"><div><h2>Your products</h2><p>Update cost, customer price, or stock whenever you restock.</p></div><span>{activeItems.length} items</span></div>
     {loading?<div className="empty">Loading inventory…</div>:activeItems.length?<div className="payment-list">{activeItems.map(item=>{const low=Number(item.reorder_level||0)>0&&Number(item.quantity_on_hand||0)<=Number(item.reorder_level||0);return <div className="payment-row inventory-row" key={item.id}>
       <span className="payment-row-main"><strong>{item.name}</strong><small>{item.description||'No description'}</small><small>Cost {money(item.purchase_cost)} · Customer price {money(item.selling_price)} · Margin {money(Number(item.selling_price||0)-Number(item.purchase_cost||0))}</small>{item.barcode&&<small>Barcode: {item.barcode}</small>}</span>
       <span className="payment-row-balance"><strong>{Number(item.quantity_on_hand||0).toLocaleString('en-US',{maximumFractionDigits:2})} on hand</strong><small>{low?'Low stock — restock reminder':Number(item.reorder_level||0)>0?'Reminder at '+item.reorder_level:'No low-stock reminder'}</small></span>
       <button type="button" className="text-button" onClick={()=>edit(item)}>Edit</button>
     </div>;})}</div>:<div className="empty"><Package size={24}/><strong>No inventory items yet</strong><span>Add filters, power strips, supplies, or anything you plan to keep on hand.</span></div>}
+    <div className="section-head" style={{marginTop:24}}><div><h2>Purchase history</h2><p>Every recorded restock, including its date and actual cost.</p></div><button type="button" className="secondary" onClick={()=>setShowPurchaseHistory(value=>!value)}>{showPurchaseHistory?'Hide history':'View history'} ({purchases.length})</button></div>
+    {showPurchaseHistory&&(loadingPurchases?<div className="empty">Loading purchase history…</div>:purchases.length?<div className="payment-list">{purchases.map(purchase=><div className="payment-row" key={purchase.id}>
+      <span className="payment-row-main"><strong>{purchase.item_name}</strong><small>{new Date(String(purchase.purchase_date)+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})} · Qty {Number(purchase.quantity).toLocaleString('en-US',{maximumFractionDigits:2})} · Unit cost {money(purchase.unit_cost)}</small><small>{purchase.vendor||'Vendor not entered'}{purchase.notes?' · '+purchase.notes:''}</small></span>
+      <span className="payment-row-balance"><strong>{money(purchase.total_cost)}</strong><small>Total paid</small></span>
+    </div>)}</div>:<div className="empty">No purchases recorded yet. Your next restock will appear here.</div>)}
   </>;
 }
 const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
