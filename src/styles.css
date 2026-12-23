@@ -257,3 +257,11 @@
 .business-subnav{display:grid;gap:3px;margin:1px 0 7px 13px;padding-left:10px;border-left:1px solid #405248}
 .subnav-item{padding:10px 10px 10px 12px;font-size:12px;gap:10px}
 .subnav-item svg{opacity:.85}
+
+
+/* Dashboard daily workflow layout */
+.dashboard-section{margin:0 0 24px}
+.dashboard-section .section-head{margin-bottom:12px}
+.dashboard-section .job-list{min-height:72px}
+@media(max-width:900px){.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.dashboard-section{margin-bottom:20px}.dashboard-section .section-head{align-items:flex-start;gap:10px}.dashboard-section .section-head .text-button{white-space:nowrap}.needs-attention{gap:9px}.needs-attention>div{flex-basis:100%}.needs-attention .text-button{padding:5px 0}}
