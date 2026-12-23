@@ -195,3 +195,7 @@
 
 /* Keep both calendar action links visually consistent with their buttons */
 .calendar-actions .primary{text-decoration:none}
+
+
+/* Inventory management */
+.inventory-row{cursor:default}.inventory-row:hover{border-color:#e4eae6}
