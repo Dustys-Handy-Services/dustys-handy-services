@@ -1250,9 +1250,22 @@ function CustomerProposal() {
     ].join('\r\n');
     return {
       google: 'https://calendar.google.com/calendar/render?' + params.toString(),
-      apple: 'data:text/calendar;charset=utf-8,' + encodeURIComponent(ics)
+      apple: ics
     };
   })() : null;
+
+  const downloadAppleCalendar = () => {
+    if (!calendarData?.apple) return;
+    const file = new Blob([calendarData.apple], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'dustys-handy-services-booking.ics';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
 
   useEffect(() => {
     let active = true;
@@ -1325,7 +1338,7 @@ function CustomerProposal() {
           <p><strong>Estimated duration:</strong> {proposal.duration === 'quote' ? 'Quote required' : `${proposal.duration} hours`}</p>
           <p><strong>Agreed price:</strong> ${Number(proposal.price).toFixed(2)}</p>
           {proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}
-          {calendarData ? <div className="modal-actions calendar-actions"><a className="primary" href={calendarData.google} target="_blank" rel="noreferrer">Add to Google Calendar</a><a className="secondary" href={calendarData.apple} download="dustys-handy-services-booking.ics">Add to Apple Calendar</a></div> : <p className="customer-disclaimer">Dusty will confirm the scheduling details for this quote-required job.</p>}
+          {calendarData ? <div className="modal-actions calendar-actions"><a className="primary" href={calendarData.google} target="_blank" rel="noreferrer">Add to Google Calendar</a><button className="primary" type="button" onClick={downloadAppleCalendar}>Add to Apple Calendar</button></div> : <p className="customer-disclaimer">Dusty will confirm the scheduling details for this quote-required job.</p>}
           <p className="customer-disclaimer">You can take a screenshot of these details for your records.</p>
         </div>}
       </div> : proposal ? <div className="customer-success">
