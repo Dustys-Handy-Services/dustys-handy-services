@@ -1645,45 +1645,4 @@ function InventoryPage({ items, loading, onSave }) {
 }
 const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
 const isProposalLink = new URLSearchParams(window.location.search).has('proposal');
-createRoot(document.getElementById('root')).render(isRecoveryLink ? <PasswordRecovery/> : isProposalLink ? <CustomerProposal/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);+Number(value||0).toFixed(2);
-  const activeItems=items.filter(item=>item.active!==false);
-  const inventoryValue=activeItems.reduce((sum,item)=>sum+Number(item.purchase_cost||0)*Number(item.quantity_on_hand||0),0);
-  return <>
-    <PageHeading eyebrow="PRODUCTS & STOCK" title="Inventory" desc="Keep track of items you may use on jobs or offer customers for purchase."/>
-    <div className="payment-summary-grid">
-      <div className="payment-summary-card"><span>Active products</span><strong>{activeItems.length}</strong><small>Items available to use or sell</small></div>
-      <div className="payment-summary-card"><span>Stock on hand</span><strong>{activeItems.reduce((sum,item)=>sum+Number(item.quantity_on_hand||0),0).toLocaleString('en-US',{maximumFractionDigits:2})}</strong><small>Total quantity across products</small></div>
-      <div className="payment-summary-card"><span>Inventory at cost</span><strong>{money(inventoryValue)}</strong><small>Quantity on hand × purchase cost</small></div>
-    </div>
-    <form className="panel expense-form" onSubmit={submit}>
-      <div className="panel-title"><div><h3>{editingId?'Update inventory item':'Add an inventory item'}</h3><p>Add it once here, then we can make it selectable directly from a job.</p></div></div>
-      <button type="button" className="secondary" onClick={()=>{setScanMessage('');setScanOpen(true);}}><ScanLine size={17}/> Scan product barcode</button>
-      {scanOpen&&<div style={{marginTop:12,padding:12,border:'1px solid #dce5df',borderRadius:12}}>
-        <p style={{marginTop:0}}>Point your back camera at the product barcode.</p>
-        <video ref={videoRef} autoPlay muted playsInline style={{width:'100%',maxHeight:280,objectFit:'cover',borderRadius:8,background:'#111'}}/>
-        <button type="button" className="secondary" onClick={()=>setScanOpen(false)} style={{marginTop:10}}>Close scanner</button>
-      </div>}
-      {scanMessage&&<p className="form-hint" role="status">{scanMessage}</p>}
-      <label>Product name<input required value={form.name} onChange={event=>update('name',event.target.value)} placeholder="Example: 16×25 furnace filter"/></label>
-      <label>Description (optional)<input value={form.description} onChange={event=>update('description',event.target.value)} placeholder="Size, brand, notes, etc."/></label>
-      <label>Barcode (optional)<input value={form.barcode} onChange={event=>update('barcode',event.target.value)} placeholder="Scanned or enter barcode"/></label>
-      <div className="form-grid">
-        <label>What it costs you ($)<input type="number" min="0" step="0.01" value={form.purchase_cost} onChange={event=>update('purchase_cost',event.target.value)} placeholder="0.00"/></label>
-        <label>Customer price ($)<input type="number" min="0" step="0.01" value={form.selling_price} onChange={event=>update('selling_price',event.target.value)} placeholder="0.00"/></label>
-        <label>Quantity on hand<input type="number" min="0" step="0.01" required value={form.quantity_on_hand} onChange={event=>update('quantity_on_hand',event.target.value)} placeholder="0"/></label>
-        <label>Low-stock reminder at<input type="number" min="0" step="0.01" value={form.reorder_level} onChange={event=>update('reorder_level',event.target.value)} placeholder="0 = no reminder"/></label>
-      </div>
-      <div className="price-preview"><span>Estimated margin per item</span><strong>{money(Number(form.selling_price||0)-Number(form.purchase_cost||0))}</strong><small>Customer price minus your purchase cost. This is not counted as a tip.</small></div>
-      <div className="modal-actions"><button className="primary" type="submit" disabled={saving}>{saving?'Saving…':editingId?'Save changes':<><Plus size={16}/> Add item</>}</button>{editingId&&<button className="secondary" type="button" onClick={()=>{setForm(blank);setEditingId(null);setScanMessage('');}}>Cancel</button>}</div>
-    </form>
-    <div className="section-head"><div><h2>Your products</h2><p>Update cost, customer price, or stock whenever you restock.</p></div><span>{activeItems.length} items</span></div>
-    {loading?<div className="empty">Loading inventory…</div>:activeItems.length?<div className="payment-list">{activeItems.map(item=>{const low=Number(item.reorder_level||0)>0&&Number(item.quantity_on_hand||0)<=Number(item.reorder_level||0);return <div className="payment-row inventory-row" key={item.id}>
-      <span className="payment-row-main"><strong>{item.name}</strong><small>{item.description||'No description'}</small><small>Cost {money(item.purchase_cost)} · Customer price {money(item.selling_price)} · Margin {money(Number(item.selling_price||0)-Number(item.purchase_cost||0))}</small>{item.barcode&&<small>Barcode: {item.barcode}</small>}</span>
-      <span className="payment-row-balance"><strong>{Number(item.quantity_on_hand||0).toLocaleString('en-US',{maximumFractionDigits:2})} on hand</strong><small>{low?'Low stock — restock reminder':Number(item.reorder_level||0)>0?'Reminder at '+item.reorder_level:'No low-stock reminder'}</small></span>
-      <button type="button" className="text-button" onClick={()=>edit(item)}>Edit</button>
-    </div>;})}</div>:<div className="empty"><Package size={24}/><strong>No inventory items yet</strong><span>Add filters, power strips, supplies, or anything you plan to keep on hand.</span></div>}
-  </>;
-}
-const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
-const isProposalLink = new URLSearchParams(window.location.search).has('proposal');
 createRoot(document.getElementById('root')).render(isRecoveryLink ? <PasswordRecovery/> : isProposalLink ? <CustomerProposal/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
