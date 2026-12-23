@@ -1480,7 +1480,7 @@ function PasswordRecovery() {
 
 
 function InventoryPage({ items, loading, onSave }) {
-  const blank={name:'',description:'',purchase_cost:'',selling_price:'',quantity_on_hand:'0',reorder_level:'0'};
+  const blank={name:'',description:'',purchase_cost:'',selling_price:'',quantity_on_hand:'',reorder_level:''};
   const [form,setForm]=useState(blank);
   const [saving,setSaving]=useState(false);
   const [editingId,setEditingId]=useState(null);
@@ -1515,7 +1515,7 @@ function InventoryPage({ items, loading, onSave }) {
       <div className="form-grid">
         <label>What it costs you ($)<input type="number" min="0" step="0.01" value={form.purchase_cost} onChange={event=>update('purchase_cost',event.target.value)} placeholder="0.00"/></label>
         <label>Customer price ($)<input type="number" min="0" step="0.01" value={form.selling_price} onChange={event=>update('selling_price',event.target.value)} placeholder="0.00"/></label>
-        <label>Quantity on hand<input type="number" min="0" step="0.01" required value={form.quantity_on_hand} onChange={event=>update('quantity_on_hand',event.target.value)}/></label>
+        <label>Quantity on hand<input type="number" min="0" step="0.01" required value={form.quantity_on_hand} onChange={event=>update('quantity_on_hand',event.target.value)} placeholder="0"/></label>
         <label>Low-stock reminder at<input type="number" min="0" step="0.01" value={form.reorder_level} onChange={event=>update('reorder_level',event.target.value)} placeholder="0 = no reminder"/></label>
       </div>
       <div className="price-preview"><span>Estimated margin per item</span><strong>{money(Number(form.selling_price||0)-Number(form.purchase_cost||0))}</strong><small>Customer price minus your purchase cost. This is not counted as a tip.</small></div>
