@@ -1350,7 +1350,7 @@ function Services() {
 }
 
 function SettingsPage() {
-  return <><PageHeading eyebrow="BUSINESS PROFILE" title="Settings" desc="Your business details and scheduling preferences."/><div className="settings-card"><div className="settings-title"><div className="service-symbol"><Hammer/></div><div><h3>Dusty's Handy Services</h3><p>Business profile</p></div></div><div className="setting-line"><span><Mail size={16}/> Business email</span><b>DustysHandyServices@gmail.com</b></div><div className="setting-line"><span><MapPin size={16}/> Service area</span><b>Festus and surrounding areas, MO</b></div><div className="setting-line"><span><Clock3 size={16}/> Scheduling</span><b>Weekday split shifts · Weekends flexible</b></div></div><div className="info-box"><strong>Calendar connection not active yet.</strong><p>We'll work on connecting your iPhone Calendar after the booking flow is in place. This preview does not read or change your personal calendar.</p></div></>;
+  return <><PageHeading eyebrow="BUSINESS PROFILE" title="Settings" desc="Your business details."/><div className="settings-card"><div className="settings-title"><div className="service-symbol"><Hammer/></div><div><h3>Dusty's Handy Services</h3><p>Business profile</p></div></div><div className="setting-line"><span><Mail size={16}/> Business email</span><b>DustysHandyServices@gmail.com</b></div><div className="setting-line"><span><MapPin size={16}/> Service area</span><b>Festus and surrounding areas, MO</b></div></div><div className="info-box"><strong>Calendar connection not active yet.</strong><p>We'll work on connecting your iPhone Calendar after the booking flow is in place. This preview does not read or change your personal calendar.</p></div></>;
 }
 
 
