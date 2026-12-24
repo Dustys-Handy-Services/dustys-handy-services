@@ -420,7 +420,7 @@ function App({ onSignOut }) {
     }
     const currentStock = Number(item.quantity_on_hand || 0);
     const nextStock = type === 'add' ? currentStock + quantity : currentStock - quantity;
-    if (nextStock < 0) {
+    if (item && nextStock < 0) {
       setNotice('You cannot remove more stock than you currently have.');
       return false;
     }
@@ -455,6 +455,19 @@ function App({ onSignOut }) {
     const job = jobs.find(item => item.id === material.booking_id);
     const item = inventoryItems.find(entry => entry.id === material.inventory_item_id);
     const quantity = Number(material.quantity);
+    if (!material.inventory_item_id) {
+      const name = String(material.item_name || '').trim(), cost = Number(material.unit_cost), price = Number(material.unit_price);
+      if (!job || !name || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(cost) || cost < 0 || !Number.isFinite(price) || price < 0) { setNotice('Enter valid material details.'); return false; }
+      const charge = material.charge_customer ? Math.round(price * quantity * 100)/100 : 0;
+      const {data:{user}} = await supabase.auth.getUser();
+      if (!user) return false;
+      const {data:saved,error} = await supabase.from('booking_materials').insert({owner_id:user.id,booking_id:job.id,inventory_item_id:null,item_name:name,quantity,unit_cost:cost,unit_price:price,customer_charge:charge,notes:'Purchased for job'}).select().single();
+      if (error) {setNotice('Could not save material: '+error.message);return false;}
+      const nextPrice = Number(job.price || 0)+charge;
+      const {error:bookingError} = await supabase.from('bookings').update({final_price:nextPrice}).eq('id',job.id);
+      if (bookingError) {await supabase.from('booking_materials').delete().eq('id',saved.id);setNotice('Could not update job total.');return false;}
+      setBookingMaterials(current=>[saved,...current]);setJobs(current=>current.map(entry=>entry.id===job.id?{...entry,price:nextPrice}:entry));setNotice('Purchased material added to job.');return true;
+    }
     if (!job || !item || !Number.isFinite(quantity) || quantity <= 0) { setNotice('Choose an inventory item and enter a valid quantity.'); return false; }
     const currentStock = Number(item.quantity_on_hand || 0);
     if (quantity > currentStock) { setNotice(`Only ${currentStock} ${item.name} available in inventory.`); return false; }
@@ -480,17 +493,17 @@ function App({ onSignOut }) {
     if (!material) { setNotice('That material entry could not be found. Refresh the booking and try again.'); return false; }
     const job = jobs.find(entry => entry.id === material.booking_id);
     const item = inventoryItems.find(entry => entry.id === material.inventory_item_id);
-    if (!job || !item) { setNotice('The linked job or inventory item could not be found.'); return false; }
+    if (!job || (material.inventory_item_id && !item)) { setNotice('The linked job or inventory item could not be found.'); return false; }
     const oldQuantity = Number(material.quantity || 0);
     const oldCharge = Number(material.customer_charge || 0);
     const removing = action === 'remove';
     const nextQuantity = removing ? 0 : Number(changes.quantity);
     if (!removing && (!Number.isFinite(nextQuantity) || nextQuantity <= 0)) { setNotice('Enter a valid quantity greater than zero.'); return false; }
     const nextCharge = removing || !changes.charge_customer ? 0 : Number(material.unit_price || 0) * nextQuantity;
-    const currentStock = Number(item.quantity_on_hand || 0);
+    const currentStock = Number(item?.quantity_on_hand || 0);
     const stockDelta = oldQuantity - nextQuantity;
     const nextStock = currentStock + stockDelta;
-    if (nextStock < 0) { setNotice(`Only ${currentStock} ${item.name} available to increase this material quantity.`); return false; }
+    if (item && nextStock < 0) { setNotice(`Only ${currentStock} ${item.name} available to increase this material quantity.`); return false; }
     const nextPrice = Number(job.price || 0) + (nextCharge - oldCharge);
     const originalRow = {...material};
     let materialResult;
@@ -504,7 +517,7 @@ function App({ onSignOut }) {
       setNotice('The job total could not be updated. The material change was rolled back.'); return false;
     }
     let updatedStock = item;
-    if (stockDelta !== 0) {
+    if (item && stockDelta !== 0) {
       const stockQuery = supabase.from('inventory_items').update({quantity_on_hand:nextStock,updated_at:new Date().toISOString()}).eq('id',item.id);
       const {data,error} = stockDelta < 0 ? await stockQuery.gte('quantity_on_hand',-stockDelta).select().maybeSingle() : await stockQuery.select().single();
       if (error || !data) {
@@ -515,10 +528,10 @@ function App({ onSignOut }) {
       }
       updatedStock = data;
     }
-    setInventoryItems(current => current.map(entry => entry.id === updatedStock.id ? updatedStock : entry));
+    if (updatedStock) setInventoryItems(current => current.map(entry => entry.id === updatedStock.id ? updatedStock : entry));
     setBookingMaterials(current => removing ? current.filter(entry => entry.id !== materialId) : current.map(entry => entry.id === materialId ? materialResult.data : entry));
     setJobs(current => current.map(entry => entry.id === job.id ? {...entry,price:nextPrice} : entry));
-    setNotice(removing ? 'Material removed, inventory restored, and job total adjusted.' : 'Material updated, inventory and job total adjusted.');
+    setNotice(removing ? 'Material removed and job total adjusted.' : 'Material updated and job total adjusted.');
     setTimeout(() => setNotice(''),3500); return true;
   }
 
@@ -808,7 +821,7 @@ function App({ onSignOut }) {
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
         {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} purchases={inventoryPurchases} loadingPurchases={loadingInventoryPurchases} adjustments={inventoryAdjustments} loadingAdjustments={loadingInventoryAdjustments} materials={bookingMaterials} loadingMaterials={loadingMaterials} jobs={jobs} onSave={saveInventoryItem} onRecordPurchase={recordInventoryPurchase} onRecordAdjustment={recordInventoryAdjustment}/>}
-        {page === 'Tips' && <TipsPage tips={tips} jobs={jobs} loading={loadingTips} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+         {page === 'Tips' && <TipsPage tips={tips} jobs={jobs} loading={loadingTips} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services items={serviceItems} loading={loadingServices} onSave={saveService} onToggle={toggleService} onDelete={deleteService}/ >}
         {page === 'Settings' && <SettingsPage/>}
       </div>
@@ -1207,6 +1220,10 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
   const [tipType, setTipType] = useState('Additional tip');
   const [savingTip, setSavingTip] = useState(false);
   const [materialItemId, setMaterialItemId] = useState('');
+  const [materialSource,setMaterialSource] = useState('purchase');
+  const [materialName,setMaterialName] = useState('');
+  const [materialCost,setMaterialCost] = useState('');
+  const [materialPrice,setMaterialPrice] = useState('');
   const [materialQuantity, setMaterialQuantity] = useState('1');
   const [chargeCustomer, setChargeCustomer] = useState(true);
   const [savingMaterial, setSavingMaterial] = useState(false);
@@ -1249,11 +1266,11 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
   const materialChargePreview = chargeCustomer && selectedMaterialItem && materialQty > 0 ? Number(selectedMaterialItem.selling_price || 0) * materialQty : 0;
   const saveJobMaterial = async event => {
     event.preventDefault();
-    if (!materialItemId || !Number.isFinite(materialQty) || materialQty <= 0) return;
+    if ((materialSource === 'inventory' ? !materialItemId : !materialName.trim() || materialCost === '' || (chargeCustomer && materialPrice === '')) || !Number.isFinite(materialQty) || materialQty <= 0) return;
     setSavingMaterial(true);
-    const saved = await onAddMaterial({booking_id:job.id,inventory_item_id:materialItemId,quantity:materialQty,charge_customer:chargeCustomer});
+    const saved = await onAddMaterial({booking_id:job.id,inventory_item_id:materialSource==='inventory'?materialItemId:null,item_name:materialName,unit_cost:materialCost,unit_price:materialPrice,quantity:materialQty,charge_customer:chargeCustomer});
     setSavingMaterial(false);
-    if (saved) { setMaterialQuantity('1'); setMaterialItemId(''); setChargeCustomer(true); }
+    if (saved) { setMaterialQuantity('1'); setMaterialItemId(''); setChargeCustomer(true); setMaterialName('');setMaterialCost('');setMaterialPrice(''); }
   };
   const saveJobTip = async event => {
     event.preventDefault();
@@ -1284,16 +1301,18 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
         <small className="payment-help">Enter the total miles driven for this job, including the trip there and back. You can update it later.</small>
       </section>
       <section className="panel details-panel details-wide"><h3>Materials &amp; products</h3>
-        <p className="payment-help">Add items from inventory. Stock is reduced automatically and the item cost is tracked as COGS. Charged items are added to the customer’s job total; included items are recorded without an extra charge.</p>
-        {jobMaterials.length > 0 && <div className="job-expense-history">{jobMaterials.map(item => <div key={item.id} className="job-material-entry"><p><span>{item.item_name} · Qty {Number(item.quantity)} · Cost ${((Number(item.unit_cost || 0) * Number(item.quantity || 0))).toFixed(2)} · {Number(item.customer_charge || 0) > 0 ? 'Charged' : 'Included'}</span><strong>${Number(item.customer_charge || 0).toFixed(2)}</strong></p>{editingMaterialId === item.id ? <div className="job-material-edit"><label className="payment-input-label">Quantity<input type="number" min="0.01" step="0.01" value={editMaterialQuantity} onChange={event => setEditMaterialQuantity(event.target.value)}/></label><label className="payment-input-label" style={{display:'flex',alignItems:'center',gap:10}}><input type="checkbox" checked={editMaterialCharge} onChange={event => setEditMaterialCharge(event.target.checked)} style={{width:18,height:18}}/> Charge customer at saved selling price</label><div className="details-contact-actions"><button className="primary payment-save" disabled={savingMaterialChange || !Number.isFinite(Number(editMaterialQuantity)) || Number(editMaterialQuantity) <= 0} onClick={async()=>{setSavingMaterialChange(true);const ok=await onChangeMaterial(item.id,'edit',{quantity:editMaterialQuantity,charge_customer:editMaterialCharge});setSavingMaterialChange(false);if(ok)setEditingMaterialId(null);}}>{savingMaterialChange?'Saving…':'Save changes'}</button><button className="secondary" onClick={()=>setEditingMaterialId(null)} disabled={savingMaterialChange}>Cancel</button></div></div> : <div className="details-contact-actions"><button className="secondary" onClick={()=>{setEditingMaterialId(item.id);setEditMaterialQuantity(String(item.quantity));setEditMaterialCharge(Number(item.customer_charge || 0)>0);}}>Edit</button><button className="secondary" onClick={async()=>{if(window.confirm('Remove this material from the job? Its quantity will be returned to inventory and any customer charge will be removed.')){setSavingMaterialChange(true);await onChangeMaterial(item.id,'remove');setSavingMaterialChange(false);}}} disabled={savingMaterialChange}>Remove</button></div>}</div>)}</div>}
+        <p className="payment-help">Record purchases for this job or use stock from inventory. Material cost is tracked as COGS; do not also enter the same purchase as a job expense. Charged items are added to the customer’s job total; included items are recorded without an extra charge.</p>
+        {jobMaterials.length > 0 && <div className="job-expense-history">{jobMaterials.map(item => <div key={item.id} className="job-material-entry"><p><span>{item.item_name} · Qty {Number(item.quantity)} · Cost ${((Number(item.unit_cost || 0) * Number(item.quantity || 0))).toFixed(2)} · {Number(item.customer_charge || 0) > 0 ? 'Charged' : 'Included'}</span><strong>${Number(item.customer_charge || 0).toFixed(2)}</strong></p>{editingMaterialId === item.id ? <div className="job-material-edit"><label className="payment-input-label">Quantity<input type="number" min="0.01" step="0.01" value={editMaterialQuantity} onChange={event => setEditMaterialQuantity(event.target.value)}/></label><label className="payment-input-label" style={{display:'flex',alignItems:'center',gap:10}}><input type="checkbox" checked={editMaterialCharge} onChange={event => setEditMaterialCharge(event.target.checked)} style={{width:18,height:18}}/> Charge customer at saved selling price</label><div className="details-contact-actions"><button className="primary payment-save" disabled={savingMaterialChange || !Number.isFinite(Number(editMaterialQuantity)) || Number(editMaterialQuantity) <= 0} onClick={async()=>{setSavingMaterialChange(true);const ok=await onChangeMaterial(item.id,'edit',{quantity:editMaterialQuantity,charge_customer:editMaterialCharge});setSavingMaterialChange(false);if(ok)setEditingMaterialId(null);}}>{savingMaterialChange?'Saving…':'Save changes'}</button><button className="secondary" onClick={()=>setEditingMaterialId(null)} disabled={savingMaterialChange}>Cancel</button></div></div> : <div className="details-contact-actions"><button className="secondary" onClick={()=>{setEditingMaterialId(item.id);setEditMaterialQuantity(String(item.quantity));setEditMaterialCharge(Number(item.customer_charge || 0)>0);}}>Edit</button><button className="secondary" onClick={async()=>{if(window.confirm('Remove this material from the job? Any customer charge will be removed and inventory stock restored if applicable.')){setSavingMaterialChange(true);await onChangeMaterial(item.id,'remove');setSavingMaterialChange(false);}}} disabled={savingMaterialChange}>Remove</button></div>}</div>)}</div>}
         <form onSubmit={saveJobMaterial}>
-          <label className="payment-input-label">Inventory item<select required value={materialItemId} onChange={event => setMaterialItemId(event.target.value)}><option value="">Choose a product…</option>{inventoryItems.filter(item => Number(item.quantity_on_hand || 0) > 0).map(item => <option key={item.id} value={item.id}>{item.name} · {Number(item.quantity_on_hand)} in stock · ${Number(item.selling_price || 0).toFixed(2)} each</option>)}</select></label>
+          <label className="payment-input-label">Material source<select value={materialSource} onChange={e=>setMaterialSource(e.target.value)}><option value="purchase">Purchased for this job</option><option value="inventory">Use from inventory</option></select></label>
+          {materialSource==='purchase'?<><label className="payment-input-label">Material name<input required value={materialName} onChange={e=>setMaterialName(e.target.value)}/></label><label className="payment-input-label">Your cost per unit ($)<input required type="number" min="0" step="0.01" value={materialCost} onChange={e=>setMaterialCost(e.target.value)}/></label><label className="payment-input-label">Customer price per unit ($)<input required={chargeCustomer} type="number" min="0" step="0.01" value={materialPrice} onChange={e=>setMaterialPrice(e.target.value)}/></label></>:<label className="payment-input-label">Inventory item<select required value={materialItemId} onChange={event => setMaterialItemId(event.target.value)}><option value="">Choose a product…</option>{inventoryItems.filter(item => Number(item.quantity_on_hand || 0) > 0).map(item => <option key={item.id} value={item.id}>{item.name} · {Number(item.quantity_on_hand)} in stock · ${Number(item.selling_price || 0).toFixed(2)} each</option>)}</select></label>}
           <label className="payment-input-label">Quantity used<input type="number" min="0.01" step="0.01" required value={materialQuantity} onChange={event => setMaterialQuantity(event.target.value)}/></label>
-          <label className="payment-input-label" style={{display:'flex',alignItems:'center',gap:10}}><input type="checkbox" checked={chargeCustomer} onChange={event => setChargeCustomer(event.target.checked)} style={{width:18,height:18}}/> Charge customer at the inventory selling price</label>
-          {selectedMaterialItem && <p><b>Customer charge:</b> ${materialChargePreview.toFixed(2)} <span className="payment-help">· Product cost: ${(Number(selectedMaterialItem.purchase_cost || 0) * Math.max(0,materialQty)).toFixed(2)}</span></p>}
-          <button className="primary payment-save" type="submit" disabled={savingMaterial || !selectedMaterialItem || materialQty <= 0 || materialQty > Number(selectedMaterialItem.quantity_on_hand || 0)}>{savingMaterial ? 'Saving…' : 'Add material to job'}</button>
+          <label className="payment-input-label" style={{display:'flex',alignItems:'center',gap:10}}><input type="checkbox" checked={chargeCustomer} onChange={event => setChargeCustomer(event.target.checked)} style={{width:18,height:18}}/> Charge customer for this material</label>
+          {materialSource==='purchase' && <p>Customer charge: ${((chargeCustomer?Number(materialPrice||0):0)*Math.max(0,materialQty)).toFixed(2)}</p>}
+          {materialSource==='inventory' && selectedMaterialItem && <p><b>Customer charge:</b> ${materialChargePreview.toFixed(2)} <span className="payment-help">· Product cost: ${(Number(selectedMaterialItem.purchase_cost || 0) * Math.max(0,materialQty)).toFixed(2)}</span></p>}
+          <button className="primary payment-save" type="submit" disabled={savingMaterial || materialQty <= 0 || (materialSource==='inventory' && (!selectedMaterialItem || materialQty > Number(selectedMaterialItem.quantity_on_hand || 0)))}>{savingMaterial ? 'Saving…' : 'Add material to job'}</button>
         </form>
-        {jobMaterials.length === 0 && <small className="payment-help">No inventory materials have been recorded for this job yet.</small>}
+        {jobMaterials.length === 0 && <small className="payment-help">No materials have been recorded for this job yet.</small>}
       </section>
       <section className="panel details-panel"><h3>Job expenses</h3>
         {jobExpenses.length > 0 && <div className="job-expense-history">{jobExpenses.map(item => <p key={item.id}><span>{item.category} · {item.expense_date}{item.receiptUrl && <> · <a href={item.receiptUrl} target="_blank" rel="noreferrer">View receipt</a></>}</span><strong>${Number(item.amount).toFixed(2)}</strong></p>)}</div>}
@@ -1991,7 +2010,7 @@ function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchase
   const activity=[
     ...purchases.map(entry=>({id:'purchase-'+entry.id,date:entry.created_at||entry.purchase_date,type:'Purchase',item:entry.item_name,detail:(Number(entry.quantity)||0)+' added · '+(entry.vendor||'Vendor not entered'),amount:money(entry.total_cost)})),
     ...adjustments.map(entry=>({id:'adjustment-'+entry.id,date:entry.created_at,type:'Adjustment',item:entry.item_name,detail:(entry.adjustment_type==='add'?'+':'−')+Number(entry.quantity||0)+' · '+String(entry.reason||'other').replaceAll('_',' ')+(entry.notes?' · '+entry.notes:''),amount:''})),
-    ...materials.map(entry=>({id:'material-'+entry.id,date:entry.created_at,type:'Job use',item:entry.item_name,detail:(Number(entry.quantity)||0)+' used · '+(jobs.find(job=>job.id===entry.booking_id)?.customer||'Work card') ,amount:money(entry.customer_charge)}))
+    ...materials.filter(entry=>entry.inventory_item_id).map(entry=>({id:'material-'+entry.id,date:entry.created_at,type:'Job use',item:entry.item_name,detail:(Number(entry.quantity)||0)+' used · '+(jobs.find(job=>job.id===entry.booking_id)?.customer||'Work card') ,amount:money(entry.customer_charge)}))
   ].sort((a,b)=>new Date(b.date||0)-new Date(a.date||0));
   return <>
     <PageHeading eyebrow="PRODUCTS & STOCK" title="Inventory" desc="Your products, stock levels, and inventory history in one place."/>
