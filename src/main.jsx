@@ -154,6 +154,7 @@ function App({ onSignOut }) {
   }, [page]);
   const [jobs, setJobs] = useState([]);
   const [showForm, setShowForm] = useState(false);
+  const [bookingCustomer,setBookingCustomer]=useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [businessMenuOpen, setBusinessMenuOpen] = useState(false);
   const [notice, setNotice] = useState('');
@@ -783,7 +784,8 @@ function App({ onSignOut }) {
     const { data: row, error } = await supabase.from('bookings').insert({
       customer: data.customer.trim(),
       phone: data.phone.trim() || '',
-      email: null,
+      email: data.email?.trim() || null,
+      ...(data.businessCustomerId ? {business_customer_id:data.businessCustomerId,contact_preferences:data.contactPreferences||[]} : {}),
       service: data.service,
       booking_date: data.date,
       booking_time: data.time,
@@ -796,7 +798,7 @@ function App({ onSignOut }) {
     }).select().single();
     if (error) {
       setNotice('We could not save that booking. Please try again.');
-      return;
+      return false;
     }
     const job = mapDatabaseBooking(row);
     if (job.photoPaths.length) {
@@ -805,7 +807,8 @@ function App({ onSignOut }) {
     }
     saveJobs([job, ...jobs]);
     setShowForm(false);
-    setPage('Bookings');
+    setBookingCustomer(null);
+    if(data.businessCustomerId){setSelectedCustomer(data.businessCustomerId);setCustomerWorkCard(null);setPage('Customers');}else setPage('Bookings');
     setNotice('Booking added to your schedule.');
     setTimeout(() => setNotice(''), 2600);
   }
@@ -832,7 +835,7 @@ function App({ onSignOut }) {
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} materials={bookingMaterials} inventoryItems={inventoryItems} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses || loadingMaterials || loadingInventory}/>}
         {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
         {page === 'Messages' && <MessagesPage messages={bookingMessages} jobs={jobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
-        {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard}/>)}
+        {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard} onNewBooking={c=>{setBookingCustomer(c);setShowForm(true);}}/>)}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -843,7 +846,7 @@ function App({ onSignOut }) {
         {page === 'Settings' && <SettingsPage/>}
       </div>
     </main>
-    {showForm && <BookingModal onClose={() => setShowForm(false)} onSave={addBooking}/>}
+    {showForm && <BookingModal customerProfile={bookingCustomer} onClose={() => {setShowForm(false);setBookingCustomer(null);}} onSave={addBooking}/>}
     {proposalJob && <ProposalModal job={proposalJob} onClose={() => setProposalJob(null)} onSend={details => createProposal(proposalJob, details)}/>}
   </div>;
 }
@@ -1191,7 +1194,7 @@ function paymentAmounts(job) {
   return { total, paid, remaining: Math.max(0, total - paid), status: paid <= 0 ? 'Unpaid' : paid >= total ? 'Paid' : 'Partially paid' };
 }
 
-function CustomersPage({ jobs, loading, onView, selected, setSelected }) {
+function CustomersPage({ jobs, loading, onView, selected, setSelected, onNewBooking }) {
   const [search,setSearch]=useState('');
   const [records,setRecords]=useState([]);
   const [fetching,setFetching]=useState(true);
@@ -1238,7 +1241,7 @@ function CustomersPage({ jobs, loading, onView, selected, setSelected }) {
   const customer = customers.find(c=>c.key===selected);
   const query = search.trim().toLowerCase();
   const visible = customers.filter(c=>[c.name,...c.phones,...c.emails,...c.addresses].join(' ').toLowerCase().includes(query) || (query.replace(/[^0-9]/g,'').length>=3 && [...c.phones].some(p=>String(p).replace(/[^0-9]/g,'').includes(query.replace(/[^0-9]/g,'')))));
-  if (customer) return <><PageHeading eyebrow="CUSTOMER HISTORY" title={customer.name} desc="Contact information and previous bookings."/>
+  if (customer) return <><PageHeading eyebrow="CUSTOMER HISTORY" title={customer.name} desc="Contact information and previous bookings."/><button type="button" className="primary" onClick={()=>onNewBooking(customer)}><Plus size={16}/> New booking</button>
     <button type="button" className="text-button" onClick={()=>setSelected(null)}>‹ All customers</button>
     <div className="payment-summary-grid">
       <div className="payment-summary-card"><span>Work cards</span><strong>{customer.jobs.length}</strong></div>
@@ -1622,8 +1625,8 @@ function ProposalModal({ job, onClose, onSend }) {
   </div>;
 }
 
-function BookingModal({onClose, onSave, services = defaultServiceCatalog}) {
-  const [form, setForm] = useState({customer:'', service:'Furniture assembly', date:'', time:'', address:'', phone:'', type:'Approval required', duration:'1', notes:''});
+function BookingModal({onClose, onSave, customerProfile, services = defaultServiceCatalog}) {
+  const [form, setForm] = useState({customer:customerProfile?.name||'', service:'Furniture assembly', date:'', time:'', address:customerProfile?.address||'', phone:customerProfile?.phone||'', email:customerProfile?.email||'', type:'Approval required', duration:'1', notes:''});
   const [photos, setPhotos] = useState([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -1643,10 +1646,10 @@ function BookingModal({onClose, onSave, services = defaultServiceCatalog}) {
       if (uploadError) { setSaving(false); setError('We could not upload your photos. Please try again, or save the booking without photos.'); return; }
       photoPaths.push(path);
     }
-    await onSave({...form, duration:Number(form.duration), price:estimatedPrice, photoPaths, date:form.date});
+    try { const ok=await onSave({...form, duration:form.duration==='quote'?'quote':Number(form.duration), price:estimatedPrice, photoPaths, date:form.date, businessCustomerId:customerProfile?.id||null, contactPreferences:customerProfile?.contact_preferences||[]}); if(ok===false)setError('Could not save booking. Please check the details and try again.'); } catch(e){setError(e.message||'Could not save booking.');}
     setSaving(false);
   };
-  return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}><form className="modal" onSubmit={submit}><div className="modal-head"><div><div className="eyebrow">NEW APPOINTMENT</div><h2>Create a booking</h2></div><button type="button" className="icon-button" onClick={onClose}><X/></button></div><label>Customer name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Customer name"/></label><div className="form-grid"><label>Service<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name}>{s.name}</option>)}</select></label><label>Booking type<input value="Approval required" readOnly /></label></div><div className="form-grid"><label>Date<input required type="date" value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred time<select required value={form.time} onChange={e=>update('time',e.target.value)}><option value="">Choose a time</option>{Array.from({length:96},(_,i)=>{const h=Math.floor(i/4),m=(i%4)*15,v=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;return <option key={v} value={v}>{new Date(2000,0,1,h,m).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</option>;})}</select></label></div><label>Job address<input value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street, city"/></label><div className="form-grid"><label>Phone number<input value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Optional"/></label><label>Requested time<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}<option value="quote">More than 8 hours — Request a quote</option></select></label></div><label>Describe the job <span className="optional">(optional, but helpful)</span><textarea rows="3" value={form.notes} onChange={e=>update('notes',e.target.value)} placeholder="Describe the work, furniture, parts, or anything I should know."/></label><label>Attach photos <span className="optional">(optional · up to 5 photos)</span><input type="file" accept="image/jpeg,image/png,image/heic,image/heif" multiple onChange={e=>setPhotos(Array.from(e.target.files || []).slice(0,5))}/><small className="customer-typical">JPG, PNG, or HEIC. Maximum 8 MB per photo. {photos.length} selected.</small></label>{error && <p className="form-error">{error}</p>}<div className="price-preview"><span>{form.duration === 'quote' ? 'Pricing' : 'Estimated price'}</span><strong>{form.duration === 'quote' ? 'Quote required' : `${estimatedPrice}`}</strong><small>{form.duration === 'quote' ? 'Large jobs require owner review and a custom quote before approval.' : 'First hour $75, plus $25 for each additional half-hour.'}</small></div><div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save booking'} <ChevronRight size={16}/></button></div></form></div>;
+  return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}><form className="modal" onSubmit={submit}><div className="modal-head"><div><div className="eyebrow">NEW APPOINTMENT</div><h2>Create a booking</h2></div><button type="button" className="icon-button" onClick={onClose}><X/></button></div><label>Customer name<input required value={form.customer} readOnly={!!customerProfile} onChange={e=>update('customer',e.target.value)} placeholder="Customer name"/></label><div className="form-grid"><label>Service<select value={form.service} onChange={e=>update('service',e.target.value)}>{services.map(s=><option key={s.name}>{s.name}</option>)}</select></label><label>Booking type<input value="Approval required" readOnly /></label></div><div className="form-grid"><label>Date<input required type="date" value={form.date} onChange={e=>update('date',e.target.value)}/></label><label>Preferred time<select required value={form.time} onChange={e=>update('time',e.target.value)}><option value="">Choose a time</option>{Array.from({length:96},(_,i)=>{const h=Math.floor(i/4),m=(i%4)*15,v=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;return <option key={v} value={v}>{new Date(2000,0,1,h,m).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</option>;})}</select></label></div><label>Job address<input value={form.address} onChange={e=>update('address',e.target.value)} placeholder="Street, city"/></label><div className="form-grid"><label>Phone number<input value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Optional"/></label><label>Requested time<select value={form.duration} onChange={e=>update('duration',e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours === 1 ? 'hour' : 'hours'}</option>)}<option value="quote">More than 8 hours — Request a quote</option></select></label></div><label>Email<input type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="Optional"/></label><label>Describe the job <span className="optional">(optional, but helpful)</span><textarea rows="3" value={form.notes} onChange={e=>update('notes',e.target.value)} placeholder="Describe the work, furniture, parts, or anything I should know."/></label><label>Attach photos <span className="optional">(optional · up to 5 photos)</span><input type="file" accept="image/jpeg,image/png,image/heic,image/heif" multiple onChange={e=>setPhotos(Array.from(e.target.files || []).slice(0,5))}/><small className="customer-typical">JPG, PNG, or HEIC. Maximum 8 MB per photo. {photos.length} selected.</small></label>{error && <p className="form-error">{error}</p>}<div className="price-preview"><span>{form.duration === 'quote' ? 'Pricing' : 'Estimated price'}</span><strong>{form.duration === 'quote' ? 'Quote required' : `${estimatedPrice}`}</strong><small>{form.duration === 'quote' ? 'Large jobs require owner review and a custom quote before approval.' : 'First hour $75, plus $25 for each additional half-hour.'}</small></div><div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save booking'} <ChevronRight size={16}/></button></div></form></div>;
 }
 
 
