@@ -1013,7 +1013,7 @@ function Dashboard({ jobs, pending, today, loading, messages=[], inventoryItems=
       <Stat icon={Package} label="Low-stock items" value={lowStock.length} note="Inventory reminders" alert={lowStock.length > 0} onClick={() => onPage('Inventory')}/>
     </div>
     <div className="dashboard-section">
-      <div className="section-head"><div><h2>Today's schedule</h2><p>{scheduledToday.length ? 'Your jobs scheduled for today, in time order.' : 'No active jobs scheduled for today.'}</p></div><button className="text-button" onClick={() => onFilter('Today')}>Open calendar <ArrowUpRight size={15}/></button></div>
+      <div className="section-head"><div><h2>Today's schedule</h2><p>{scheduledToday.length ? 'Your jobs scheduled for today, in time order.' : 'No active jobs scheduled for today.'}</p></div><button className="text-button" onClick={() => onPage('Calendar')}>Open calendar <ArrowUpRight size={15}/></button></div>
       <div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : scheduledToday.length ? scheduledToday.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onView}/>) : <div className="empty"><CalendarDays size={23}/><strong>Nothing scheduled today</strong><span>New approved bookings will show up here.</span></div>}</div>
     </div>
     <div className="dashboard-section">
