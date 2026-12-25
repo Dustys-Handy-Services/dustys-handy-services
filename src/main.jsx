@@ -1305,7 +1305,6 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
       <p><b>Job total</b><strong>${Number(job.price||0).toFixed(2)}</strong></p>
       <p><b>Payments received</b><span>${amountPaid.toFixed(2)}</span></p>
       <p><b>Remaining balance</b><strong>${remaining.toFixed(2)}</strong></p>
-      <p><b>Tips (separate)</b><span>${jobTipTotal.toFixed(2)}</span></p>
       <small>Thank you for supporting a local small business! This preview reflects the current work card.</small>
     </section>}
     <div className="details-grid">
