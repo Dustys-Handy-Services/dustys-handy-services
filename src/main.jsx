@@ -144,7 +144,7 @@ function App({ onSignOut }) {
   const [page, setPage] = useState(() => {
     try {
       const saved = sessionStorage.getItem('dustys-owner-page');
-      return ['Dashboard','Bookings','Calendar','Messages','Business Overview','Payments','Mileage','Expenses','Inventory','Tips','Services','Settings'].includes(saved) ? saved : 'Dashboard';
+      return ['Dashboard','Bookings','Customers','Calendar','Messages','Business Overview','Payments','Mileage','Expenses','Inventory','Tips','Services','Settings'].includes(saved) ? saved : 'Dashboard';
     } catch { return 'Dashboard'; }
   });
   useEffect(() => {
@@ -648,6 +648,7 @@ function App({ onSignOut }) {
   const nav = [
     { name: 'Dashboard', icon: LayoutDashboard },
     { name: 'Bookings', icon: CalendarDays },
+    { name: 'Customers', icon: Users },
     { name: 'Messages', icon: MessageSquare },
     { name: 'Calendar', icon: CalendarCheck },
     { name: 'Services', icon: Wrench },
@@ -824,6 +825,7 @@ function App({ onSignOut }) {
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} materials={bookingMaterials} inventoryItems={inventoryItems} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses || loadingMaterials || loadingInventory}/>}
         {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
         {page === 'Messages' && <MessagesPage messages={bookingMessages} jobs={jobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Customers' && <CustomersPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -1180,6 +1182,49 @@ function paymentAmounts(job) {
   const total = Number(job.price || 0);
   const paid = Math.min(total, Math.max(0, Number(job.amountPaid || 0)));
   return { total, paid, remaining: Math.max(0, total - paid), status: paid <= 0 ? 'Unpaid' : paid >= total ? 'Paid' : 'Partially paid' };
+}
+
+function CustomersPage({ jobs, loading, onView }) {
+  const [search, setSearch] = useState('');
+  const [selected, setSelected] = useState(null);
+  const customers = useMemo(() => {
+    const groups = new Map();
+    const sorted = [...jobs].sort((a,b) => String(b.rawDate || '').localeCompare(String(a.rawDate || '')));
+    for (const job of sorted) {
+      const name = String(job.customer || '').trim();
+      const phone = String(job.phone || '').replace(/[^0-9]/g,'').replace(/^1(?=[0-9]{10}$)/,'');
+      const email = String(job.email || '').trim().toLowerCase();
+      const key = name.toLowerCase() + '|' + (phone ? 'phone:'+phone : email ? 'email:'+email : 'booking:'+job.id);
+      if (!groups.has(key)) groups.set(key,{key,name:name || 'Unnamed customer',jobs:[],phones:new Set(),emails:new Set(),addresses:new Set()});
+      const c = groups.get(key);
+      c.jobs.push(job);
+      if (job.phone) c.phones.add(job.phone);
+      if (job.email) c.emails.add(job.email);
+      if (job.address) c.addresses.add(job.address);
+    }
+    return [...groups.values()].sort((a,b)=>a.name.localeCompare(b.name));
+  },[jobs]);
+  const balance = c => c.jobs.filter(j=>['Approved','Completed'].includes(j.status)).reduce((sum,j)=>sum+paymentAmounts(j).remaining,0);
+  const customer = customers.find(c=>c.key===selected);
+  const query = search.trim().toLowerCase();
+  const visible = customers.filter(c=>[c.name,...c.phones,...c.emails,...c.addresses].join(' ').toLowerCase().includes(query) || (query.replace(/[^0-9]/g,'').length>=3 && [...c.phones].some(p=>String(p).replace(/[^0-9]/g,'').includes(query.replace(/[^0-9]/g,'')))));
+  if (customer) return <><PageHeading eyebrow="CUSTOMER HISTORY" title={customer.name} desc="Contact information and previous bookings."/>
+    <button type="button" className="text-button" onClick={()=>setSelected(null)}>‹ All customers</button>
+    <div className="payment-summary-grid">
+      <div className="payment-summary-card"><span>Work cards</span><strong>{customer.jobs.length}</strong></div>
+      <div className="payment-summary-card"><span>Completed jobs</span><strong>{customer.jobs.filter(j=>j.status==='Completed').length}</strong></div>
+      <div className="payment-summary-card"><span>Outstanding</span><strong>${balance(customer).toFixed(2)}</strong></div>
+    </div>
+    <div className="section-head"><h2>Contact information</h2></div>
+    <div className="payment-list">{[...customer.phones].map(p=><div className="payment-row" key={'p'+p}><span className="payment-row-main"><strong>{p}</strong><small>Phone</small></span><a href={'tel:'+p}>Call</a><a href={'sms:'+p}>Text</a></div>)}{[...customer.emails].map(e=><div className="payment-row" key={'e'+e}><span className="payment-row-main"><strong>{e}</strong><small>Email</small></span><a href={'mailto:'+e}>Email</a></div>)}{[...customer.addresses].map(a=><div className="payment-row" key={'a'+a}><span className="payment-row-main"><strong>{a}</strong><small>Service address</small></span></div>)}</div>
+    <div className="section-head"><div><h2>Booking history</h2><p>Tap any work card to view its details.</p></div></div>
+    <div className="payment-list">{customer.jobs.map(j=><button type="button" className="payment-row" key={j.id} onClick={()=>onView(j.id)}><span className="payment-row-main"><strong>{j.service}</strong><small>{j.rawDate || j.date} · {j.status}</small></span><span className="calendar-open">Details ›</span></button>)}</div>
+  </>;
+  return <><PageHeading eyebrow="CUSTOMER DIRECTORY" title="Customers" desc="Find your customers and their booking history in one place."/>
+    <label className="payment-input-label">Search customers<input type="search" placeholder="Name, phone, email or address" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+    <div className="section-head"><h2>Customer directory</h2><span>{visible.length} customers</span></div>
+    {loading ? <div className="empty">Loading customers…</div> : visible.length ? <div className="payment-list">{visible.map(c=><button type="button" className="payment-row" key={c.key} onClick={()=>setSelected(c.key)}><span className="payment-row-main"><strong>{c.name}</strong><small>{[...c.phones][0] || [...c.emails][0] || 'No contact information'} · {c.jobs.length} {c.jobs.length===1?'booking':'bookings'}</small></span><span className="calendar-open">View ›</span></button>)}</div> : <div className="empty"><Users size={24}/><strong>{query?'No matching customers':'No customers yet'}</strong><span>{query?'Try another search.':'Customers will appear when you receive or create bookings.'}</span></div>}
+  </>;
 }
 
 function PaymentsPage({ jobs, payments = [], loading, loadingPayments, onView }) {
