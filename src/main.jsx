@@ -568,7 +568,7 @@ function App({ onSignOut }) {
     }).select().single();
     if (error) { setNotice('We could not send that reply. Please try again.'); return false; }
     const { error: updateError } = await supabase.from('booking_messages').update({ status: 'replied' }).eq('id', original.id);
-    if (updateError) setNotice('Your reply was sent, but the original message status could not be updated.');
+    if (updateError) setNotice('Your reply was saved, but the original message status could not be updated.');
     setBookingMessages(current => [...current.map(item => item.id === original.id ? { ...item, status: 'replied' } : item), data].sort((a,b) => String(a.created_at).localeCompare(String(b.created_at))));
     if (!updateError) setNotice('Reply saved to the conversation.');
     setTimeout(() => setNotice(''), 3000);
@@ -869,11 +869,22 @@ function MessagesPage({ messages, jobs, loading, onReply, onView }) {
   const threadList = Array.from(threads.entries()).map(([key, items]) => ({ key, items: items.sort((a,b) => String(a.created_at).localeCompare(String(b.created_at))) }))
     .filter(thread => thread.items.some(item => item.sender === 'customer'))
     .sort((a,b) => String(b.items[b.items.length - 1].created_at).localeCompare(String(a.items[a.items.length - 1].created_at)));
-  const send = async item => {
+  const [textReady,setTextReady]=useState({});
+  const send = async (item,job=null) => {
+    const message=(drafts[item.id]||'').trim();
+    if(!message||sending)return;
     setSending(item.id);
-    const ok = await onReply(item, drafts[item.id] || '');
-    setSending('');
-    if (ok) setDrafts(current => ({ ...current, [item.id]: '' }));
+    try {
+      const ok=await onReply(item,message);
+      if(ok){
+        setDrafts(current=>({...current,[item.id]:''}));
+        if(job?.phone){
+          const url='sms:'+String(job.phone).replace(/[^+0-9]/g,'')+'?&body='+encodeURIComponent(message);
+          setTextReady(current=>({...current,[item.id]:url}));
+          window.location.href=url;
+        }
+      }
+    }finally{setSending('');}
   };
   return <>
     <PageHeading eyebrow="CUSTOMER COMMUNICATION" title="Messages" desc="Review customer feedback and keep proposal conversations together."/>
@@ -886,7 +897,9 @@ function MessagesPage({ messages, jobs, loading, onReply, onView }) {
           <div className="panel-title"><div><h3>{job ? job.customer : 'Customer conversation'}</h3><p>{job ? job.service + ' · ' + (job.rawDate || job.date) : 'Booking details unavailable'} · {formatStamp(items[0].created_at)}</p></div><span className="service-mode">{latestCustomerMessage.status === 'new' ? 'New' : latestCustomerMessage.status === 'replied' ? 'Replied' : 'Reviewed'}</span></div>
           {items.map(item => <div className="proposal-review" key={item.id}><p><strong>{item.sender === 'owner' ? 'You' : 'Customer'} · {formatStamp(item.created_at)}</strong></p>{item.reason && <p><strong>Reason:</strong> {item.reason}</p>}<p>{item.message}</p></div>)}
           <label>Reply to customer<textarea rows="3" maxLength="3000" value={drafts[latestCustomerMessage.id] || ''} onChange={event => setDrafts(current => ({ ...current, [latestCustomerMessage.id]: event.target.value }))} placeholder="Write a clear, helpful reply…"/></label>
-          <div className="modal-actions"><button type="button" className="secondary" onClick={() => job && onView(job.id)} disabled={!job}>View booking</button><button type="button" className="primary" onClick={() => send(latestCustomerMessage)} disabled={sending === latestCustomerMessage.id || !(drafts[latestCustomerMessage.id] || '').trim()}>{sending === latestCustomerMessage.id ? 'Saving…' : 'Save reply'}</button></div>
+          <p><small>Preferred contact: {(job?.contactPreferences||[]).join(', ')||'Not specified'}. {job?.phone?'Texting opens Messages; you must tap Send.':'No phone number available for texting.'}</small></p>
+          <div className="modal-actions" style={{flexWrap:'wrap'}}><button type="button" className="secondary" onClick={() => job && onView(job.id)} disabled={!job}>View booking</button><button type="button" className="secondary" onClick={() => send(latestCustomerMessage)} disabled={!!sending || !(drafts[latestCustomerMessage.id] || '').trim()}>{sending === latestCustomerMessage.id ? 'Saving…' : 'Save reply'}</button>{job?.phone&&(!(job.contactPreferences||[]).length||(job.contactPreferences||[]).includes('Text message'))&&<button type="button" className="primary" onClick={()=>send(latestCustomerMessage,job)} disabled={!!sending||!(drafts[latestCustomerMessage.id]||'').trim()}>Save &amp; text customer</button>}</div>
+          {textReady[latestCustomerMessage.id]&&<p><a href={textReady[latestCustomerMessage.id]}>Open saved reply in Messages again</a> · Reply saved; SMS delivery not verified.</p>}
         </section>;
       })}
     </div> : <div className="empty"><MessageSquare size={24}/><strong>No customer messages yet</strong><span>Feedback and change requests from proposal links will appear here.</span></div>}
