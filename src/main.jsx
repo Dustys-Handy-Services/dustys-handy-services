@@ -1320,7 +1320,7 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
     <button className="text-button back-to-bookings" onClick={onBack}>‹ Back to bookings</button>
     <PageHeading eyebrow="BOOKING DETAILS" title={job.customer || 'Customer booking'} desc={job.service}/>
     <div className="details-status-row"><span className={job.status === 'Completed' ? 'status completed' : job.status === 'Declined' ? 'status declined' : pending || awaiting ? 'status pending' : 'status approved'}>{job.status}</span>{job.proposalStatus && <span className="proposal-status">Revised offer: {job.proposalStatus === 'awaiting_customer' ? 'Waiting for customer response' : job.proposalStatus === 'accepted' ? 'Accepted by customer' : 'Declined by customer'}</span>}</div>
-    <button className="secondary" onClick={()=>setShowInvoice(v=>!v)}>{showInvoice?'Hide invoice':'View invoice'}</button>
+    <button className="primary" onClick={()=>setShowInvoice(v=>!v)}>{showInvoice?'Hide invoice':'View invoice'}</button>
     {showInvoice && <section className="panel details-panel" style={{margin:'12px 0',overflowWrap:'anywhere'}}>
       <h3>Dusty's Handy Services</h3><small>Invoice preview · {paymentLabel}</small>
       <p><b>Customer</b><span>{job.customer}</span></p>
