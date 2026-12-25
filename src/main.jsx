@@ -155,6 +155,7 @@ function App({ onSignOut }) {
   const [jobs, setJobs] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [bookingCustomer,setBookingCustomer]=useState(null);
+  const [approvalJob,setApprovalJob]=useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [businessMenuOpen, setBusinessMenuOpen] = useState(false);
   const [notice, setNotice] = useState('');
@@ -664,6 +665,8 @@ function App({ onSignOut }) {
   ];
 
   async function changeStatus(id, status) {
+    const job=jobs.find(j=>j.id===id);
+    if(status==='Approved' && job && !job.businessCustomerId){setApprovalJob(job);return false;}
     const { error } = await supabase.from('bookings').update({ status }).eq('id', id);
     if (error) {
       setNotice('We could not update that booking. Please try again.');
@@ -847,6 +850,7 @@ function App({ onSignOut }) {
       </div>
     </main>
     {showForm && <BookingModal customerProfile={bookingCustomer} onClose={() => {setShowForm(false);setBookingCustomer(null);}} onSave={addBooking}/>}
+    {approvalJob && <CustomerApprovalModal job={approvalJob} onClose={()=>setApprovalJob(null)} onSaved={(customerId,warning)=>{setJobs(current=>current.map(j=>j.id===approvalJob.id?{...j,status:'Approved',businessCustomerId:customerId}:j));setApprovalJob(null);setNotice(warning||'Booking approved and customer linked.');}}/>}
     {proposalJob && <ProposalModal job={proposalJob} onClose={() => setProposalJob(null)} onSend={details => createProposal(proposalJob, details)}/>}
   </div>;
 }
@@ -1192,6 +1196,51 @@ function paymentAmounts(job) {
   const total = Number(job.price || 0);
   const paid = Math.min(total, Math.max(0, Number(job.amountPaid || 0)));
   return { total, paid, remaining: Math.max(0, total - paid), status: paid <= 0 ? 'Unpaid' : paid >= total ? 'Paid' : 'Partially paid' };
+}
+
+function CustomerApprovalModal({job,onClose,onSaved}){
+  const [records,setRecords]=useState([]);
+  const [loading,setLoading]=useState(true);
+  const [ready,setReady]=useState(false);
+  const [choice,setChoice]=useState('');
+  const [search,setSearch]=useState('');
+  const [updateProfile,setUpdateProfile]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const phone=v=>String(v||'').replace(/[^0-9]/g,'').replace(/^1(?=[0-9]{10}$)/,'');
+  const email=v=>String(v||'').trim().toLowerCase();
+  const matches=c=>(phone(job.phone)&&phone(c.phone)===phone(job.phone))||(email(job.email)&&email(c.email)===email(job.email));
+  useEffect(()=>{let active=true;supabase.from('business_customers').select('*').order('name').then(({data,error})=>{if(!active)return;if(error)setError(error.message);else{setRecords(data||[]);setReady(true);}setLoading(false);});return()=>{active=false;};},[]);
+  const selected=records.find(c=>c.id===choice);
+  const save=async e=>{
+    e.preventDefault();if(busy||!ready||!choice)return;setBusy(true);setError('');
+    try{
+      const {data:{user},error:authError}=await supabase.auth.getUser();if(authError||!user)throw new Error('Please sign in again.');
+      const payload={name:String(job.customer||'').trim(),phone:job.phone||'',email:job.email||'',address:job.address||'',contact_preferences:job.contactPreferences||[]};
+      let customerId=choice;
+      if(choice==='new'){
+        const {data,error}=await supabase.from('business_customers').insert({...payload,owner_id:user.id}).select('*').single();
+        if(error)throw error;customerId=data.id;setRecords(prev=>[...prev,data]);setChoice(customerId);
+      }
+      const {data:linked,error}=await supabase.from('bookings').update({status:'Approved',business_customer_id:customerId}).eq('id',job.id).is('business_customer_id',null).select('id').single();
+      if(error||!linked)throw error||new Error('Booking could not be linked.');
+      if(selected&&updateProfile){
+        const changes={updated_at:new Date().toISOString()};
+        for(const k of ['phone','email','address'])if(payload[k])changes[k]=payload[k];
+        if(payload.contact_preferences.length)changes.contact_preferences=payload.contact_preferences;
+        const result=await supabase.from('business_customers').update(changes).eq('id',customerId).select('id').single();
+        if(result.error){setError('Booking approved and linked, but profile changes could not be saved. Close and edit the customer profile manually.');setReady(false);onSaved(customerId,'Profile changes could not be saved.');return;}
+      }
+      onSaved(customerId);
+    }catch(e){setError(e.message||'Could not approve booking.');}finally{setBusy(false);}
+  };
+  return <div className="modal-backdrop"><form className="modal" onSubmit={save}><div className="modal-head"><div><div className="eyebrow">APPROVE BOOKING</div><h2>Link customer</h2></div><button type="button" className="icon-button" disabled={busy} onClick={onClose}><X/></button></div>
+    <p>{job.customer} · {job.phone||job.email||'No contact information'}</p>
+    {loading?<p>Loading customer profiles…</p>:<><label>Search existing customers<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Name, phone or email"/></label>
+    {records.filter(c=>matches(c)||[c.name,c.phone,c.email].join(' ').toLowerCase().includes(search.toLowerCase())).sort((a,b)=>Number(!!matches(b))-Number(!!matches(a))).map(c=><label key={c.id} style={{display:'flex',alignItems:'center',gap:8}}><input style={{width:'auto'}} type="radio" name="customer-link" checked={choice===c.id} onChange={()=>{setChoice(c.id);setUpdateProfile(false);}}/><span>{c.name} · {c.phone||c.email||'No contact info'} {matches(c)?' · Suggested match':''}</span></label>)}
+    <label style={{display:'flex',alignItems:'center',gap:8}}><input style={{width:'auto'}} type="radio" name="customer-link" checked={choice==='new'} onChange={()=>{setChoice('new');setUpdateProfile(false);}}/>Create new customer profile</label>
+    {selected&&<label style={{display:'flex',alignItems:'center',gap:8}}><input style={{width:'auto'}} type="checkbox" checked={updateProfile} onChange={e=>setUpdateProfile(e.target.checked)}/>Update profile phone, email, address and preferences from this booking (when provided)</label>}</>}
+    {error&&<p role="alert" className="form-error">{error}</p>}<div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="primary" disabled={!ready||!choice||busy}>{busy?'Saving…':'Confirm & approve'}</button></div></form></div>;
 }
 
 function CustomersPage({ jobs, loading, onView, selected, setSelected, onNewBooking }) {
