@@ -207,6 +207,7 @@ function App({ onSignOut }) {
           const proposal = latestProposals.get(row.id);
           if (proposal) {
             job.proposalStatus = proposal.status;
+            job.proposalType = proposal.proposal_type;
             job.proposalResponse = proposal.response;
           }
           if (job.photoPaths.length) {
@@ -740,6 +741,8 @@ function App({ onSignOut }) {
   }
 
   async function createProposal(job, details) {
+    const reschedule=job.status==='Approved';
+    if(reschedule && (details.date===job.rawDate && details.time===job.rawTime)){setNotice('Choose a different appointment date or time.');return;}
     const { data: { user }, error: userError } = await supabase.auth.getUser();
     if (userError || !user) {
       setNotice('Please sign in again before sending a revised booking.');
@@ -752,6 +755,8 @@ function App({ onSignOut }) {
     const { error } = await supabase.from('booking_proposals').insert({
       booking_id: job.id,
       owner_id: user.id,
+      proposal_type: reschedule?'reschedule':'booking',
+      ...(reschedule?{original_date:job.rawDate,original_time:job.rawTime}:{}),
       proposed_date: details.date,
       proposed_time: details.time,
       proposed_duration: details.duration,
@@ -765,7 +770,7 @@ function App({ onSignOut }) {
       setNotice(`Proposal save failed: ${error.message || 'Unknown database error'}${error.code ? ` (code ${error.code})` : ''}`);
       return;
     }
-    const { error: bookingError } = await supabase.from('bookings')
+    const { error: bookingError } = reschedule?{error:null}:await supabase.from('bookings')
       .update({ status: 'Awaiting customer approval' }).eq('id', job.id);
     if (bookingError) {
       setNotice('The proposal was saved, but the booking status could not be updated. Please refresh.');
@@ -774,9 +779,9 @@ function App({ onSignOut }) {
     const approvalLink = `${window.location.origin}${window.location.pathname}?proposal=1&token=${encodeURIComponent(token)}`;
     const message = `Hi ${job.customer}, Dusty's Handy Services has proposed an update to your ${job.service} booking. Please review and accept or decline here: ${approvalLink}`;
     setJobs(current => current.map(item => item.id === job.id ? {
-      ...item, status: 'Awaiting customer approval', proposalStatus: 'awaiting_customer', proposalResponse: null,
-      rawDate: details.date, rawTime: details.time, date: formatBookingDate(details.date), time: formatBookingTime(details.time),
-      duration: details.duration === 'quote' ? '' : Number(details.duration), price: Number(details.price), notes: details.notes
+      ...item, status: reschedule?'Approved':'Awaiting customer approval', proposalType:reschedule?'reschedule':'booking', proposalStatus: 'awaiting_customer', proposalResponse: null,
+      ...(!reschedule?{rawDate: details.date, rawTime: details.time, date: formatBookingDate(details.date), time: formatBookingTime(details.time),
+      duration: details.duration === 'quote' ? '' : Number(details.duration), price: Number(details.price), notes: details.notes}:{})
     } : item));
     setProposalJob(null);
     setNotice('Revised booking created. Messages will open with the approval link ready to send.');
@@ -851,8 +856,8 @@ function App({ onSignOut }) {
     </main>
     {showForm && <BookingModal customerProfile={bookingCustomer} onClose={() => {setShowForm(false);setBookingCustomer(null);}} onSave={addBooking}/>}
     {approvalJob && <CustomerApprovalModal job={approvalJob} onClose={()=>setApprovalJob(null)} onSaved={(customerId,warning)=>{setJobs(current=>current.map(j=>j.id===approvalJob.id?{...j,status:'Approved',businessCustomerId:customerId}:j));setApprovalJob(null);setNotice(warning||'Booking approved and customer linked.');}}/>}
-    {proposalJob && !proposalJob.businessCustomerId && <CustomerApprovalModal job={proposalJob} linkOnly onClose={()=>setProposalJob(null)} onSaved={(customerId,warning)=>{setJobs(current=>current.map(j=>j.id===proposalJob.id?{...j,businessCustomerId:customerId}:j));setProposalJob(current=>({...current,businessCustomerId:customerId}));if(warning)setNotice(warning);}}/>}
-    {proposalJob && proposalJob.businessCustomerId && <ProposalModal job={proposalJob} onClose={() => setProposalJob(null)} onSend={details => createProposal(proposalJob, details)}/>}
+    {proposalJob && proposalJob.status!=='Approved' && !proposalJob.businessCustomerId && <CustomerApprovalModal job={proposalJob} linkOnly onClose={()=>setProposalJob(null)} onSaved={(customerId,warning)=>{setJobs(current=>current.map(j=>j.id===proposalJob.id?{...j,businessCustomerId:customerId}:j));setProposalJob(current=>({...current,businessCustomerId:customerId}));if(warning)setNotice(warning);}}/>}
+    {proposalJob && (proposalJob.businessCustomerId || proposalJob.status==='Approved') && <ProposalModal job={proposalJob} onClose={() => setProposalJob(null)} onSend={details => createProposal(proposalJob, details)}/>}
   </div>;
 }
 
@@ -1091,8 +1096,8 @@ function calendarDateKey(date) {
 
 function calendarStatus(job) {
   if (job.status === 'Completed') return { label: 'Completed', className: 'completed' };
-  if (job.status === 'Declined' || job.proposalStatus === 'declined') return { label: 'Declined', className: 'declined' };
-  if (job.status === 'Awaiting customer approval' || job.proposalStatus === 'awaiting_customer') return { label: 'Awaiting customer', className: 'customer' };
+  if (job.status === 'Declined' || (job.proposalType !== 'reschedule' && job.proposalStatus === 'declined')) return { label: 'Declined', className: 'declined' };
+  if (job.status === 'Awaiting customer approval' || (job.proposalType !== 'reschedule' && job.proposalStatus === 'awaiting_customer')) return { label: 'Awaiting customer', className: 'customer' };
   if (job.status === 'Needs approval') return { label: 'Needs approval', className: 'pending' };
   return { label: 'Approved', className: 'approved' };
 }
@@ -1556,7 +1561,7 @@ function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, on
       </section>
       <section className="panel details-panel details-wide"><h3>Job details</h3><p className="details-notes">{job.notes ? renderNotesWithLinks(job.notes) : 'No additional job details provided.'}</p>{job.photoUrls?.length > 0 && <div className="details-photos">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View attached photo {index+1}</a>)}</div>}</section>
     </div>
-    <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised offer</button>}{job.status === 'Approved' && !showCompletionMessage && <button className="primary" onClick={() => setShowCompletionMessage(true)}><Check size={16}/> Mark job completed</button>}</div>{showCompletionMessage && <div className="completion-message-panel"><h3>Thank the customer</h3><p>Review or personalize this text before opening Messages.</p><textarea rows="5" value={completionMessage} onChange={event => setCompletionMessage(event.target.value)}/><div className="details-action-buttons"><button className="secondary" onClick={() => setShowCompletionMessage(false)}>Cancel</button><button className="primary" onClick={() => onComplete(job.id, completionMessage)}><Check size={16}/> Mark completed &amp; open text</button></div><small>Messages will open with this text ready. You’ll review it and tap Send.</small></div>}</div>
+    <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised offer</button>}{job.status === 'Approved' && <button className="secondary" onClick={()=>onPropose(job)}>Reschedule appointment</button>}{job.status === 'Approved' && !showCompletionMessage && <button className="primary" onClick={() => setShowCompletionMessage(true)}><Check size={16}/> Mark job completed</button>}</div>{showCompletionMessage && <div className="completion-message-panel"><h3>Thank the customer</h3><p>Review or personalize this text before opening Messages.</p><textarea rows="5" value={completionMessage} onChange={event => setCompletionMessage(event.target.value)}/><div className="details-action-buttons"><button className="secondary" onClick={() => setShowCompletionMessage(false)}>Cancel</button><button className="primary" onClick={() => onComplete(job.id, completionMessage)}><Check size={16}/> Mark completed &amp; open text</button></div><small>Messages will open with this text ready. You’ll review it and tap Send.</small></div>}</div>
   </div>;
 }
 
@@ -1663,6 +1668,7 @@ function SettingsPage() {
 
 
 function ProposalModal({ job, onClose, onSend }) {
+  const reschedule=job.status==='Approved';
   const [date, setDate] = useState(job.rawDate || '');
   const [time, setTime] = useState(job.rawTime || '09:00');
   const [duration, setDuration] = useState(job.duration ? String(job.duration) : '1');
@@ -1672,17 +1678,17 @@ function ProposalModal({ job, onClose, onSend }) {
   const submit = async (event) => {
     event.preventDefault();
     setSaving(true);
-    await onSend({ date, time, duration, price, notes });
+    await onSend({ date, time, duration:reschedule?(job.duration?String(job.duration):'quote'):duration, price:reschedule?job.price:price, notes:reschedule?(job.notes||''):notes });
     setSaving(false);
   };
   return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}>
     <form className="modal" onSubmit={submit}>
-      <div className="modal-head"><div><div className="eyebrow">REVISED BOOKING</div><h2>Adjust &amp; send</h2></div><button type="button" className="icon-button" onClick={onClose}><X/></button></div>
-      <p>Update the details below. The customer will receive a text with a secure link to review the changes.</p>
+      <div className="modal-head"><div><div className="eyebrow">REVISED BOOKING</div><h2>{reschedule?'Reschedule appointment':'Adjust & send'}</h2></div><button type="button" className="icon-button" onClick={onClose}><X/></button></div>
+      <p>{reschedule?'Your original appointment remains confirmed until the customer accepts the new date and time.':'Update the details below. The customer will receive a text with a secure link to review the changes.'}</p>
       <label>Customer<input value={job.customer} readOnly/></label>
       <div className="form-grid"><label>New date<input type="date" required value={date} onChange={e=>setDate(e.target.value)}/></label><label>New time<select required value={time} onChange={e=>setTime(e.target.value)}>{Array.from({length:96},(_,i)=>{const h=Math.floor(i/4),m=(i%4)*15,v=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;return <option key={v} value={v}>{new Date(2000,0,1,h,m).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</option>;})}</select></label></div>
-      <div className="form-grid"><label>Duration<select value={duration} onChange={e=>setDuration(e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours===1?'hour':'hours'}</option>)}<option value="quote">Quote required</option></select></label><label>Proposed price ($)<input type="number" min="0" step="0.01" required value={price} onChange={e=>setPrice(e.target.value)}/></label></div>
-      <label>Job details<textarea rows="3" value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Updated job details or notes"/></label>
+      <div className="form-grid"><label>Duration<select disabled={reschedule} value={duration} onChange={e=>setDuration(e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours===1?'hour':'hours'}</option>)}<option value="quote">Quote required</option></select></label><label>Proposed price ($)<input type="number" min="0" step="0.01" required disabled={reschedule} value={price} onChange={e=>setPrice(e.target.value)}/></label></div>
+      <label>Job details<textarea rows="3" disabled={reschedule} value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Updated job details or notes"/></label>
       <div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" type="submit" disabled={saving}>{saving?'Preparing text…':'Create proposal & text customer'}</button></div>
     </form>
   </div>;
@@ -1960,8 +1966,9 @@ function CustomerProposal() {
         </div>}
       </div> : proposal ? <div className="customer-success">
         <h2>{proposal.service}</h2>
+        {proposal.proposal_type==='reschedule'&&<div className="proposal-review"><h3>Original confirmed appointment</h3><p>{formatBookingDate(proposal.original_date)} · {formatBookingTime(proposal.original_time)}</p><p>Your original appointment remains confirmed unless you accept the new time.</p><h3>Proposed new appointment</h3></div>}
         <div className="proposal-review"><p><strong>Date:</strong> {new Date(`${proposal.date}T12:00:00`).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</p><p><strong>Time:</strong> {formatBookingTime(proposal.time)}</p><p><strong>Estimated duration:</strong> {proposal.duration === 'quote' ? 'Quote required' : `${proposal.duration} hours`}</p><p><strong>Proposed price:</strong> ${Number(proposal.price).toFixed(2)}</p>{proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}</div>
-        <p>Accepting confirms these revised booking details. If something does not work, you can decline with a reason or ask Dusty a question without declining.</p>
+        <p>{proposal.proposal_type==='reschedule'?'Accepting confirms the new appointment time. Declining keeps your original appointment.':'Accepting confirms these revised booking details. If something does not work, you can decline with a reason or ask Dusty a question without declining.'}</p>
         {proposal.conversation?.length > 0 && <section className="proposal-review"><h3>Conversation</h3>{proposal.conversation.map((entry,index)=><p key={entry.id || index}><strong>{entry.sender === 'owner' ? 'Dusty' : 'You'} · {new Date(entry.created_at).toLocaleString()}</strong>{entry.reason && <><br/><strong>Reason:</strong> {entry.reason}</>}<br/>{entry.message}</p>)}</section>}
         {proposal.canRespond === false && <p className="customer-disclaimer">This proposal has already been answered. You can still review the conversation above.</p>}
         {message && <p className="customer-disclaimer" role="status">{message}</p>}
