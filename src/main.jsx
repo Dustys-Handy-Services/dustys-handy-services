@@ -2343,6 +2343,50 @@ function SharedInvoice(){
   </div>;
 }
 
+function SharedAppointment(){
+  const token=new URLSearchParams(window.location.hash.slice(1)).get('appointment');
+  const [appointment,setAppointment]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [mode,setMode]=useState('');
+  const [message,setMessage]=useState('');
+  const [date,setDate]=useState('');
+  const [time,setTime]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    supabase.rpc('get_shared_appointment',{p_token:token}).then(({data,error})=>{
+      if(!active)return;
+      if(error||!data)setFailed(true);else setAppointment(data);
+      setLoading(false);
+    }).catch(()=>{if(active){setFailed(true);setLoading(false);}});
+    return ()=>{active=false;};
+  },[token]);
+  async function submit(event){
+    event.preventDefault();
+    if(busy)return;
+    setBusy(true);setNotice('');
+    try{
+      const {data,error}=await supabase.rpc('submit_appointment_request',{p_token:token,p_request_type:mode,p_message:message.trim(),p_requested_date:mode==='reschedule'?date:null,p_requested_time:mode==='reschedule'?time:null});
+      if(error||!data?.success)throw new Error(error?.message||'Could not send your request.');
+      setNotice(mode==='message'?'Your message has been sent to Dusty.':'Your request has been sent to Dusty. Your appointment remains unchanged until Dusty confirms a change.');
+      setMode('');setMessage('');setDate('');setTime('');
+    }catch(error){setNotice(error.message||'Please try again.');}finally{setBusy(false);}
+  }
+  const choose=next=>{setMode(next);setNotice('');setMessage('');setDate('');setTime('');};
+  return <div className="customer-page">
+    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div></header>
+    <main className="customer-content"><div className="customer-hero"><div className="eyebrow">DUSTY'S HANDY SERVICES</div><h1>Manage your appointment</h1><p>Keep this link handy to review your current booking.</p></div>
+    {loading?<div className="customer-success">Loading your appointment…</div>:failed?<div className="customer-success"><h2>Appointment link unavailable</h2><p>Please contact Dusty for assistance.</p></div>:<div className="customer-success">
+      <h2>{appointment.can_request_changes?'Your appointment is confirmed': 'Appointment details'}</h2>
+      <section className="proposal-review"><p><strong>Customer:</strong> {appointment.customer}</p><p><strong>Service:</strong> {appointment.service}</p><p><strong>Status:</strong> {appointment.status}</p><p><strong>Date:</strong> {formatBookingDate(appointment.date)}</p><p><strong>Time:</strong> {formatBookingTime(appointment.time)}</p><p><strong>Address:</strong> {appointment.address}</p><p><strong>Estimated duration:</strong> {appointment.duration==='quote'?'Quote required':appointment.duration+' hours'}</p><p><strong>Job price:</strong> {Number(appointment.price||0).toLocaleString('en-US',{style:'currency',currency:'USD'})}</p></section>
+      {notice&&<p className="customer-disclaimer" role="status">{notice}</p>}
+      {appointment.can_request_changes&&(!mode?<><div className="modal-actions" style={{flexDirection:'column'}}><button className="primary" onClick={()=>choose('reschedule')}>Request a different date or time</button><button className="secondary" onClick={()=>choose('message')}>Send Dusty a message</button><button className="secondary" onClick={()=>choose('cancellation')}>Request cancellation</button></div><p className="customer-disclaimer">Requests do not change your confirmed appointment until Dusty approves them.</p></>:<form className="customer-form" onSubmit={submit}><h3>{mode==='reschedule'?'Request a new appointment time':mode==='cancellation'?'Request cancellation':'Send Dusty a message'}</h3>{mode==='reschedule'&&<><label>Preferred date<input type="date" required value={date} onChange={e=>setDate(e.target.value)}/></label><label>Preferred time<select required value={time} onChange={e=>setTime(e.target.value)}><option value="">Choose a time</option>{Array.from({length:41},(_,i)=>{const minutes=540+i*15;const t=String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');return <option key={t} value={t}>{formatBookingTime(t)}</option>;})}</select></label></>}<label>{mode==='cancellation'?'Reason for cancellation':'Your message'}<textarea required maxLength={3000} rows={4} value={message} onChange={e=>setMessage(e.target.value)}/></label><p className="customer-disclaimer">Your appointment remains unchanged until Dusty confirms a change.</p><div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={()=>choose('')}>Back</button><button type="submit" className="primary" disabled={busy}>{busy?'Sending…':'Send request'}</button></div></form>)}
+    </div>}<footer className="customer-footer">Dusty's Handy Services · Festus, Missouri and surrounding areas</footer></main>
+  </div>;
+}
+
 const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
 const isProposalLink = new URLSearchParams(window.location.search).has('proposal');
-createRoot(document.getElementById('root')).render(window.location.hash.startsWith('#invoice=') ? <SharedInvoice/> : isRecoveryLink ? <PasswordRecovery/> : isProposalLink ? <CustomerProposal/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
+createRoot(document.getElementById('root')).render(window.location.hash.startsWith('#appointment=') ? <SharedAppointment/> : window.location.hash.startsWith('#invoice=') ? <SharedInvoice/> : isRecoveryLink ? <PasswordRecovery/> : isProposalLink ? <CustomerProposal/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
