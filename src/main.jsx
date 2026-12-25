@@ -121,6 +121,7 @@ function mapDatabaseBooking(row) {
     customer: row.customer,
     phone: row.phone,
     email: row.email,
+    contactPreferences: Array.isArray(row.contact_preferences) ? row.contact_preferences : [],
     service: row.service,
     date: formatBookingDate(row.booking_date),
     rawDate: row.booking_date,
@@ -158,6 +159,8 @@ function App({ onSignOut }) {
   const [loadingBookings, setLoadingBookings] = useState(true);
   const [proposalJob, setProposalJob] = useState(null);
   const [selectedBookingId, setSelectedBookingId] = useState(null);
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+  const [customerWorkCard, setCustomerWorkCard] = useState(null);
   const [bookingFilter, setBookingFilter] = useState('All');
   const [expenses, setExpenses] = useState([]);
   const [loadingExpenses, setLoadingExpenses] = useState(true);
@@ -825,7 +828,7 @@ function App({ onSignOut }) {
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} materials={bookingMaterials} inventoryItems={inventoryItems} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses || loadingMaterials || loadingInventory}/>}
         {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
         {page === 'Messages' && <MessagesPage messages={bookingMessages} jobs={jobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
-        {page === 'Customers' && <CustomersPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard}/>)}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -1184,9 +1187,8 @@ function paymentAmounts(job) {
   return { total, paid, remaining: Math.max(0, total - paid), status: paid <= 0 ? 'Unpaid' : paid >= total ? 'Paid' : 'Partially paid' };
 }
 
-function CustomersPage({ jobs, loading, onView }) {
+function CustomersPage({ jobs, loading, onView, selected, setSelected }) {
   const [search, setSearch] = useState('');
-  const [selected, setSelected] = useState(null);
   const customers = useMemo(() => {
     const groups = new Map();
     const sorted = [...jobs].sort((a,b) => String(b.rawDate || '').localeCompare(String(a.rawDate || '')));
@@ -1215,7 +1217,7 @@ function CustomersPage({ jobs, loading, onView }) {
       <div className="payment-summary-card"><span>Completed jobs</span><strong>{customer.jobs.filter(j=>j.status==='Completed').length}</strong></div>
       <div className="payment-summary-card"><span>Outstanding</span><strong>${balance(customer).toFixed(2)}</strong></div>
     </div>
-    <div className="section-head"><h2>Contact information</h2></div>
+    <div className="section-head"><h2>Contact information</h2></div><p>Preferred contact (latest specified booking): {customer.jobs.find(j=>j.contactPreferences?.length)?.contactPreferences.join(', ') || 'Not specified'}</p>
     <div className="payment-list">{[...customer.phones].map(p=><div className="payment-row" key={'p'+p}><span className="payment-row-main"><strong>{p}</strong><small>Phone</small></span><a href={'tel:'+p}>Call</a><a href={'sms:'+p}>Text</a></div>)}{[...customer.emails].map(e=><div className="payment-row" key={'e'+e}><span className="payment-row-main"><strong>{e}</strong><small>Email</small></span><a href={'mailto:'+e}>Email</a></div>)}{[...customer.addresses].map(a=><div className="payment-row" key={'a'+a}><span className="payment-row-main"><strong>{a}</strong><small>Service address</small></span></div>)}</div>
     <div className="section-head"><div><h2>Booking history</h2><p>Tap any work card to view its details.</p></div></div>
     <div className="payment-list">{customer.jobs.map(j=><button type="button" className="payment-row" key={j.id} onClick={()=>onView(j.id)}><span className="payment-row-main"><strong>{j.service}</strong><small>{j.rawDate || j.date} · {j.status}</small></span><span className="calendar-open">Details ›</span></button>)}</div>
@@ -1251,7 +1253,7 @@ function PaymentsPage({ jobs, payments = [], loading, loadingPayments, onView })
     {loadingPayments ? <div className="empty">Loading payment history…</div> : payments.length ? <div className="payment-list">{payments.map(item => { const job = jobs.find(entry => entry.id === item.booking_id); return <div className="payment-row" key={item.id}><span className="payment-row-main"><strong>{job?.customer || 'Booking'}</strong><small>{job ? job.service + ' · ' : ''}{item.payment_date || 'Historical date not recorded'} · {item.payment_method}</small>{item.is_historical && <small>Opening balance transferred from previous records</small>}</span><span className="payment-row-balance"><strong>${Number(item.amount).toFixed(2)}</strong></span></div>; })}</div> : <div className="empty">No individual payments recorded yet.</div>}
   </>;
 }
-function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
+function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
   const [showInvoice, setShowInvoice] = useState(false);
   const [invoiceBusy,setInvoiceBusy]=useState(false);
   const [invoiceNotice,setInvoiceNotice]=useState('');
@@ -1370,7 +1372,7 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
     window.location.href = 'sms:' + phone + '?&body=' + encodeURIComponent(message);
   };
   return <div className="booking-details">
-    <button className="text-button back-to-bookings" onClick={onBack}>‹ Back to bookings</button>
+    <button className="text-button back-to-bookings" onClick={onBack}>‹ {backLabel}</button>
     <PageHeading eyebrow="BOOKING DETAILS" title={job.customer || 'Customer booking'} desc={job.service}/>
     <div className="details-status-row"><span className={job.status === 'Completed' ? 'status completed' : job.status === 'Declined' ? 'status declined' : pending || awaiting ? 'status pending' : 'status approved'}>{job.status}</span>{job.proposalStatus && <span className="proposal-status">Revised offer: {job.proposalStatus === 'awaiting_customer' ? 'Waiting for customer response' : job.proposalStatus === 'accepted' ? 'Accepted by customer' : 'Declined by customer'}</span>}</div>
     <button className="primary" onClick={()=>setShowInvoice(v=>!v)}>{showInvoice?'Hide invoice':'View invoice'}</button>
@@ -1397,7 +1399,7 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
     </section>}
     <div className="details-grid">
       <section className="panel details-panel"><h3>Appointment</h3><p><b>Service</b><span>{job.service}</span></p><p><b>Date</b><span>{job.rawDate || job.date}</span></p><p><b>Time</b><span>{job.time}</span></p><p><b>Duration</b><span>{job.duration ? job.duration + ' hours' : 'Quote required'}</span></p><p><b>Price</b><span>{job.price ? '$' + Number(job.price).toFixed(2) : 'Quote required'}</span></p><p><b>Booking type</b><span>{job.type}</span></p></section>
-      <section className="panel details-panel"><h3>Customer contact</h3><p><b>Name</b><span>{job.customer}</span></p><p><b>Phone</b><span>{job.phone || 'Not provided'}</span></p><p><b>Email</b><span>{job.email || 'Not provided'}</span></p><p><b>Job address</b><span>{job.address || 'Not provided'}</span></p><div className="details-contact-actions">{job.phone && <><a className="secondary" href={'tel:' + job.phone}><Phone size={15}/> Call</a><a className="secondary" href={'sms:' + job.phone}>Text</a></>}</div></section>
+      <section className="panel details-panel"><h3>Customer contact</h3><p><b>Preferred contact</b><span>{(job.contactPreferences || []).join(', ') || 'Not specified'}</span></p><p><b>Name</b><span>{job.customer}</span></p><p><b>Phone</b><span>{job.phone || 'Not provided'}</span></p><p><b>Email</b><span>{job.email || 'Not provided'}</span></p><p><b>Job address</b><span>{job.address || 'Not provided'}</span></p><div className="details-contact-actions">{job.phone && <><a className="secondary" href={'tel:' + job.phone}><Phone size={15}/> Call</a><a className="secondary" href={'sms:' + job.phone}>Text</a></>}</div></section>
       <section className="panel details-panel"><h3>Business mileage</h3>
         <p><b>Recorded miles</b><strong>{Number(job.businessMiles || 0).toLocaleString('en-US', {maximumFractionDigits:2})} mi</strong></p>
         <label className="payment-input-label">Total round-trip business miles<input type="number" min="0" step="0.1" value={mileageInput} onFocus={event => { if (event.target.value === '0') setMileageInput(''); }} onChange={event => setMileageInput(event.target.value)} placeholder="Example: 24"/></label>
@@ -1622,7 +1624,7 @@ function BookingModal({onClose, onSave, services = defaultServiceCatalog}) {
 function CustomerBooking() {
   const [services, setServices] = useState(defaultServiceCatalog);
   useEffect(() => { let active = true; supabase.from('business_services').select('category,name,detail,typical').eq('active', true).order('sort_order').then(({data}) => { if (active && data?.length) setServices(data); }); return () => { active = false; }; }, []);
-  const [form, setForm] = useState({ customer: '', phone: '', email: '', service: 'Grill assembly', date: '', time: '', street: '', city: '', state: '', zip: '', duration: '1', notes: '' });
+  const [form, setForm] = useState({ customer: '', phone: '', email: '', contactPreferences: [], service: 'Grill assembly', date: '', time: '', street: '', city: '', state: '', zip: '', duration: '1', notes: '' });
   useEffect(() => {
     if (services.length && !services.some(service => service.name === form.service)) {
       setForm(current => ({ ...current, service: services[0].name }));
@@ -1678,6 +1680,7 @@ function CustomerBooking() {
       customer: form.customer.trim(),
       phone: form.phone.trim(),
       email: form.email.trim() || null,
+      contact_preferences: form.contactPreferences,
       service: form.service,
       booking_date: form.date,
       booking_time: form.time,
@@ -1704,7 +1707,8 @@ function CustomerBooking() {
         <div className="customer-form-heading"><div><h2>Request an appointment</h2><p>Fill in the details below to get started.</p></div><span className="service-mode">Owner approval required</span></div>
         <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{Array.from(new Set(services.map(s => s.category))).map(category => <optgroup key={category} label={category}>{services.filter(s => s.category === category).map(service => <option key={service.name} value={service.name}>{service.name}{service.detail ? ' — ' + service.detail : ''}</option>)}</optgroup>)}</select>{selectedService && <div className="customer-service-details"><strong>{selectedService.name}</strong>{selectedService.detail && <p>{selectedService.detail}</p>}{selectedService.typical && <small>{selectedService.typical}</small>}</div>}</label>
         <div className="customer-grid"><label>Your name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Full name"/></label><label>Phone number<input required type="tel" value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Best number to reach you"/></label></div>
-        <label>Email address <span className="optional">(optional)</span><input type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com"/></label>
+        <label>Email address <span className="optional">{form.contactPreferences.includes('Email')?'(required)':'(optional)'}</span><input required={form.contactPreferences.includes('Email')} type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com"/></label>
+        <fieldset style={{border:'1px solid #d1d5db',borderRadius:8,padding:12,minWidth:0}}><legend>Preferred method of communication (optional)</legend><small>Select all that apply.</small>{['Text message','Phone call','Email'].map(method=><label key={method} style={{display:'flex',flexDirection:'row',alignItems:'center',gap:10,marginTop:8}}><input style={{width:20,height:20,flex:'0 0 20px'}} type="checkbox" checked={form.contactPreferences.includes(method)} onChange={e=>update('contactPreferences',e.target.checked?[...form.contactPreferences,method]:form.contactPreferences.filter(m=>m!==method))}/>{method}</label>)}</fieldset>
         <label>Street address<input required autoComplete="street-address" value={form.street} onChange={e=>update('street',e.target.value)} placeholder="House number and street name"/></label>
         <div className="customer-grid"><label>City <span className="optional">(optional)</span><input autoComplete="address-level2" value={form.city} onChange={e=>update('city',e.target.value)} placeholder="City"/></label><label>State <span className="optional">(optional)</span><input autoComplete="address-level1" value={form.state} onChange={e=>update('state',e.target.value)} placeholder="State"/></label></div>
         <label>ZIP code<input required inputMode="numeric" autoComplete="postal-code" pattern="[0-9]{5}(-[0-9]{4})?" title="Enter a 5-digit ZIP code, or ZIP+4." value={form.zip} onChange={e=>update('zip',e.target.value)} placeholder="5-digit ZIP code"/></label>
