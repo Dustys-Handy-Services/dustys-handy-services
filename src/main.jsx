@@ -118,6 +118,7 @@ function formatBookingTime(value) {
 function mapDatabaseBooking(row) {
   return {
     id: row.id,
+    businessCustomerId: row.business_customer_id,
     customer: row.customer,
     phone: row.phone,
     email: row.email,
@@ -1191,24 +1192,48 @@ function paymentAmounts(job) {
 }
 
 function CustomersPage({ jobs, loading, onView, selected, setSelected }) {
-  const [search, setSearch] = useState('');
-  const customers = useMemo(() => {
-    const groups = new Map();
-    const sorted = [...jobs].sort((a,b) => String(b.rawDate || '').localeCompare(String(a.rawDate || '')));
-    for (const job of sorted) {
-      const name = String(job.customer || '').trim();
-      const phone = String(job.phone || '').replace(/[^0-9]/g,'').replace(/^1(?=[0-9]{10}$)/,'');
-      const email = String(job.email || '').trim().toLowerCase();
-      const key = name.toLowerCase() + '|' + (phone ? 'phone:'+phone : email ? 'email:'+email : 'booking:'+job.id);
-      if (!groups.has(key)) groups.set(key,{key,name:name || 'Unnamed customer',jobs:[],phones:new Set(),emails:new Set(),addresses:new Set()});
-      const c = groups.get(key);
-      c.jobs.push(job);
-      if (job.phone) c.phones.add(job.phone);
-      if (job.email) c.emails.add(job.email);
-      if (job.address) c.addresses.add(job.address);
-    }
-    return [...groups.values()].sort((a,b)=>a.name.localeCompare(b.name));
-  },[jobs]);
+  const [search,setSearch]=useState('');
+  const [records,setRecords]=useState([]);
+  const [fetching,setFetching]=useState(true);
+  const [error,setError]=useState('');
+  const [draft,setDraft]=useState(null);
+  const [saving,setSaving]=useState(false);
+  const load=async()=>{
+    setFetching(true);setError('');
+    try {
+      const {data,error}=await supabase.from('business_customers').select('*').order('name');
+      if(error)throw error;
+      setRecords(data||[]);
+    }catch(e){setError(e.message||'Could not load customers.');}
+    finally{setFetching(false);}
+  };
+  useEffect(()=>{load();},[]);
+  const customers=useMemo(()=>records.map(c=>({...c,key:c.id,phones:c.phone?[c.phone]:[],emails:c.email?[c.email]:[],addresses:c.address?[c.address]:[],jobs:jobs.filter(j=>j.businessCustomerId===c.id).sort((a,b)=>String(b.rawDate||'').localeCompare(String(a.rawDate||'')))})),[records,jobs]);
+  const beginEdit=c=>{setError('');setDraft({id:c?.id||null,name:c?.name||'',phone:c?.phone||'',email:c?.email||'',address:c?.address||'',notes:c?.notes||'',contact_preferences:c?.contact_preferences||[]});};
+  const save=async e=>{
+    e.preventDefault();if(saving)return;
+    if(!draft.name.trim()){setError('Please enter a customer name.');return;}
+    if(draft.contact_preferences.includes('Email')&&!draft.email.trim()){setError('Please enter an email address.');return;}
+    if(draft.contact_preferences.some(p=>p==='Phone call'||p==='Text message')&&!draft.phone.trim()){setError('Please enter a phone number.');return;}
+    setSaving(true);setError('');
+    try{
+      const payload={name:draft.name.trim(),phone:draft.phone.trim(),email:draft.email.trim(),address:draft.address.trim(),notes:draft.notes.trim(),contact_preferences:draft.contact_preferences,updated_at:new Date().toISOString()};
+      const query=draft.id?supabase.from('business_customers').update(payload).eq('id',draft.id):supabase.from('business_customers').insert(payload);
+      const {data,error}=await query.select('*').single();
+      if(error)throw error;
+      setRecords(prev=>[...prev.filter(c=>c.id!==data.id),data].sort((a,b)=>a.name.localeCompare(b.name)));
+      setSelected(data.id);setDraft(null);
+    }catch(e){setError(e.message||'Could not save customer.');}finally{setSaving(false);}
+  };
+  if(draft)return <><PageHeading eyebrow="CUSTOMER DIRECTORY" title={draft.id?'Edit customer':'Add customer'} desc="Private business customer record."/>
+    <form onSubmit={save}>
+      {['name','phone','email','address'].map(k=><label className="payment-input-label" key={k}>{k==='name'?'Name (required)':k.charAt(0).toUpperCase()+k.slice(1)}<input required={k==='name'} type={k==='email'?'email':k==='phone'?'tel':'text'} value={draft[k]} onChange={e=>setDraft(d=>({...d,[k]:e.target.value}))}/></label>)}
+      <div className="section-head"><h2>Preferred contact</h2></div>
+      {['Text message','Phone call','Email'].map(p=><label key={p} style={{display:'flex',alignItems:'center',gap:8,marginBottom:10}}><input type="checkbox" checked={draft.contact_preferences.includes(p)} onChange={e=>{const checked=e.target.checked;setDraft(d=>({...d,contact_preferences:checked?[...d.contact_preferences,p]:d.contact_preferences.filter(v=>v!==p)}));}}/>{p}</label>)}
+      <label className="payment-input-label">Private notes<textarea rows={4} value={draft.notes} onChange={e=>setDraft(d=>({...d,notes:e.target.value}))}/></label>
+      {error&&<p role="alert">{error}</p>}
+      <button type="submit" className="primary-button" disabled={saving}>{saving?'Saving…':'Save customer'}</button> <button type="button" className="text-button" disabled={saving} onClick={()=>{setDraft(null);setError('');}}>Cancel</button>
+    </form></>;
   const balance = c => c.jobs.filter(j=>['Approved','Completed'].includes(j.status)).reduce((sum,j)=>sum+paymentAmounts(j).remaining,0);
   const customer = customers.find(c=>c.key===selected);
   const query = search.trim().toLowerCase();
@@ -1220,15 +1245,16 @@ function CustomersPage({ jobs, loading, onView, selected, setSelected }) {
       <div className="payment-summary-card"><span>Completed jobs</span><strong>{customer.jobs.filter(j=>j.status==='Completed').length}</strong></div>
       <div className="payment-summary-card"><span>Outstanding</span><strong>${balance(customer).toFixed(2)}</strong></div>
     </div>
-    <div className="section-head"><h2>Contact information</h2></div><p>Preferred contact (latest specified booking): {customer.jobs.find(j=>j.contactPreferences?.length)?.contactPreferences.join(', ') || 'Not specified'}</p>
+    <div className="section-head"><h2>Contact information</h2><button type="button" className="text-button" onClick={()=>beginEdit(customer)}>Edit customer</button></div><p>Preferred contact: {customer.contact_preferences?.join(', ') || 'Not specified'}</p>
     <div className="payment-list">{[...customer.phones].map(p=><div className="payment-row" key={'p'+p}><span className="payment-row-main"><strong>{p}</strong><small>Phone</small></span><a href={'tel:'+p}>Call</a><a href={'sms:'+p}>Text</a></div>)}{[...customer.emails].map(e=><div className="payment-row" key={'e'+e}><span className="payment-row-main"><strong>{e}</strong><small>Email</small></span><a href={'mailto:'+e}>Email</a></div>)}{[...customer.addresses].map(a=><div className="payment-row" key={'a'+a}><span className="payment-row-main"><strong>{a}</strong><small>Service address</small></span></div>)}</div>
-    <div className="section-head"><div><h2>Booking history</h2><p>Tap any work card to view its details.</p></div></div>
+    <div className="section-head"><h2>Private notes</h2></div><p style={{whiteSpace:"pre-wrap"}}>{customer.notes || "No notes yet."}</p><div className="section-head"><div><h2>Booking history</h2><p>Tap any work card to view its details.</p></div></div>
     <div className="payment-list">{customer.jobs.map(j=><button type="button" className="payment-row" key={j.id} onClick={()=>onView(j.id)}><span className="payment-row-main"><strong>{j.service}</strong><small>{j.rawDate || j.date} · {j.status}</small></span><span className="calendar-open">Details ›</span></button>)}</div>
   </>;
   return <><PageHeading eyebrow="CUSTOMER DIRECTORY" title="Customers" desc="Find your customers and their booking history in one place."/>
-    <label className="payment-input-label">Search customers<input type="search" placeholder="Name, phone, email or address" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+    <button type="button" className="text-button" onClick={()=>beginEdit(null)}>+ Add customer</button><label className="payment-input-label">Search customers<input type="search" placeholder="Name, phone, email or address" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+    {error && <p role="alert">{error} <button type="button" onClick={load}>Retry</button></p>}
     <div className="section-head"><h2>Customer directory</h2><span>{visible.length} customers</span></div>
-    {loading ? <div className="empty">Loading customers…</div> : visible.length ? <div className="payment-list">{visible.map(c=><button type="button" className="payment-row" key={c.key} onClick={()=>setSelected(c.key)}><span className="payment-row-main"><strong>{c.name}</strong><small>{[...c.phones][0] || [...c.emails][0] || 'No contact information'} · {c.jobs.length} {c.jobs.length===1?'booking':'bookings'}</small></span><span className="calendar-open">View ›</span></button>)}</div> : <div className="empty"><Users size={24}/><strong>{query?'No matching customers':'No customers yet'}</strong><span>{query?'Try another search.':'Customers will appear when you receive or create bookings.'}</span></div>}
+    {(loading || fetching) ? <div className="empty">Loading customers…</div> : visible.length ? <div className="payment-list">{visible.map(c=><button type="button" className="payment-row" key={c.key} onClick={()=>setSelected(c.key)}><span className="payment-row-main"><strong>{c.name}</strong><small>{[...c.phones][0] || [...c.emails][0] || 'No contact information'} · {c.jobs.length} {c.jobs.length===1?'booking':'bookings'}</small></span><span className="calendar-open">View ›</span></button>)}</div> : <div className="empty"><Users size={24}/><strong>{query?'No matching customers':'No customers yet'}</strong><span>{query?'Try another search.':'Add your first customer to get started.'}</span></div>}
   </>;
 }
 
