@@ -176,6 +176,19 @@ function App({ onSignOut }) {
   const [loadingPayments, setLoadingPayments] = useState(true);
   const [bookingMessages, setBookingMessages] = useState([]);
   const [loadingMessages, setLoadingMessages] = useState(true);
+  const [appointmentRequests,setAppointmentRequests]=useState([]);
+  const [requestError,setRequestError]=useState('');
+  useEffect(()=>{
+    let active=true;
+    supabase.from('appointment_requests').select('*').order('created_at',{ascending:false}).then(({data,error})=>{if(active){setRequestError(error?'Could not load appointment requests. Refresh to try again.':'');if(!error)setAppointmentRequests(data||[]);}});
+    return ()=>{active=false;};
+  },[page]);
+  async function reviewAppointmentRequest(id,status){
+    const {error}=await supabase.from('appointment_requests').update({status,resolved_at:status==='resolved'?new Date().toISOString():null}).eq('id',id);
+    if(error){setRequestError('Could not update request. Please try again.');return;}
+    setAppointmentRequests(current=>current.map(r=>r.id===id?{...r,status}:r));setRequestError('');
+  }
+
   const [inventoryItems, setInventoryItems] = useState([]);
   const [loadingInventory, setLoadingInventory] = useState(true);
   const [inventoryPurchases, setInventoryPurchases] = useState([]);
@@ -839,10 +852,10 @@ function App({ onSignOut }) {
       <header className="topbar"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Menu"><Menu/></button><div className="crumb">Workspace <ChevronRight size={14}/> <strong>{page}</strong></div><div className="top-actions"><a className="customer-preview-link" href="?book">Customer page</a><span className="today-label">OWNER VIEW</span><button className="primary small" onClick={() => setShowForm(true)}><Plus size={16}/> New booking</button></div></header>
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
-        {page === 'Dashboard' && <Dashboard jobs={jobs} pending={pending} today={today} loading={loadingBookings} messages={bookingMessages} inventoryItems={inventoryItems} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Dashboard' && <Dashboard appointmentRequests={appointmentRequests} jobs={jobs} pending={pending} today={today} loading={loadingBookings} messages={bookingMessages} inventoryItems={inventoryItems} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} materials={bookingMaterials} inventoryItems={inventoryItems} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses || loadingMaterials || loadingInventory}/>}
         {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
-        {page === 'Messages' && <MessagesPage messages={bookingMessages} jobs={jobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Messages' && <MessagesPage appointmentRequests={appointmentRequests} requestError={requestError} onReviewRequest={reviewAppointmentRequest} onPropose={setProposalJob} messages={bookingMessages} jobs={jobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard} onNewBooking={c=>{setBookingCustomer(c);setShowForm(true);}}/>)}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -861,7 +874,7 @@ function App({ onSignOut }) {
   </div>;
 }
 
-function MessagesPage({ messages, jobs, loading, onReply, onView }) {
+function MessagesPage({ appointmentRequests=[], requestError, onReviewRequest, onPropose, messages, jobs, loading, onReply, onView }) {
   const [drafts, setDrafts] = useState({});
   const [sending, setSending] = useState('');
   const formatStamp = value => new Date(value).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
@@ -893,6 +906,7 @@ function MessagesPage({ messages, jobs, loading, onReply, onView }) {
   };
   return <>
     <PageHeading eyebrow="CUSTOMER COMMUNICATION" title="Messages" desc="Review customer feedback and keep proposal conversations together."/>
+    <section className="panel" style={{marginBottom:16}}><h3>Appointment requests</h3>{requestError&&<p role="alert">{requestError}</p>}{!appointmentRequests.length?<p>No appointment requests yet.</p>:appointmentRequests.map(request=>{const job=jobs.find(j=>j.id===request.booking_id);return <div className="proposal-review" key={request.id}><h3>{job?.customer||'Customer'} · {request.request_type==='reschedule'?'Rescheduling request':request.request_type==='cancellation'?'Cancellation request':'Customer message'}</h3><p>{formatStamp(request.created_at)} · {request.status}</p>{request.requested_date&&<p><strong>Preferred appointment:</strong> {formatBookingDate(request.requested_date)} · {formatBookingTime(request.requested_time)}</p>}<p style={{whiteSpace:'pre-wrap'}}>{request.message}</p><div className="modal-actions" style={{flexWrap:'wrap'}}><button className="secondary" disabled={!job} onClick={()=>onView(job.id)}>View booking</button>{request.request_type==='reschedule'&&job?.status==='Approved'&&request.status!=='resolved'&&<button className="primary" onClick={()=>onPropose(job)}>Propose new time</button>}{request.status==='new'&&<button className="secondary" onClick={()=>onReviewRequest(request.id,'reviewed')}>Mark reviewed</button>}{request.status!=='resolved'&&<button className="secondary" onClick={()=>onReviewRequest(request.id,'resolved')}>Mark resolved</button>}</div></div>;})}</section>
     {loading ? <div className="empty">Loading customer messages…</div> : threadList.length ? <div className="payment-list">
       {threadList.map(thread => {
         const items = thread.items;
@@ -1033,7 +1047,7 @@ function PageHeading({eyebrow, title, desc, action}) {
   return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{desc}</p></div>{action}</div>;
 }
 
-function Dashboard({ jobs, pending, today, loading, messages=[], inventoryItems=[], onPage, onFilter, onView, onNew, onStatus, onAdjust, onPropose }) {
+function Dashboard({ appointmentRequests=[], jobs, pending, today, loading, messages=[], inventoryItems=[], onPage, onFilter, onView, onNew, onStatus, onAdjust, onPropose }) {
   const todayKey = (() => { const now = new Date(); return [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-'); })();
   const activeJobs = jobs.filter(job => !['Declined','Completed'].includes(job.status) && job.rawDate);
   const scheduledToday = activeJobs.filter(job => job.rawDate === todayKey).sort((a,b) => String(a.rawTime||'').localeCompare(String(b.rawTime||'')));
@@ -1044,10 +1058,10 @@ function Dashboard({ jobs, pending, today, loading, messages=[], inventoryItems=
   return <>
     <PageHeading eyebrow="YOUR BUSINESS AT A GLANCE" title="Good to see you." desc="Here's what's happening with Dusty's Handy Services." action={<button className="primary" onClick={onNew}><Plus size={17}/> Add booking</button>}/>
     <div className="welcome-strip"><div className="welcome-icon"><Hammer size={22}/></div><div><strong>Let's get to work.</strong><span>A quick look at today's work and anything that needs your attention.</span></div><span className="welcome-tag">OWNER VIEW</span></div>
-    <div className="needs-attention"><div><strong>Needs attention</strong><span>{pending + awaitingCustomer + newMessages} item(s) to review</span></div>
+    <div className="needs-attention"><div><strong>Needs attention</strong><span>{pending + awaitingCustomer + newMessages + appointmentRequests.filter(r=>r.status==='new').length} item(s) to review</span></div>
       <button className="text-button" onClick={() => onFilter('Needs approval')}>New requests ({pending}) <ArrowUpRight size={15}/></button>
       <button className="text-button" onClick={() => onFilter('Awaiting customer')}>Revised offers ({awaitingCustomer}) <ArrowUpRight size={15}/></button>
-      <button className="text-button" onClick={() => onPage('Messages')}>New messages ({newMessages}) <ArrowUpRight size={15}/></button>
+      <button className="text-button" onClick={() => onPage('Messages')}>New messages ({newMessages}) <ArrowUpRight size={15}/></button><button className="text-button" onClick={()=>onPage('Messages')}>Appointment requests ({appointmentRequests.filter(r=>r.status==='new').length}) <ArrowUpRight size={15}/></button>
     </div>
     <div className="stats-grid">
       <Stat icon={CalendarCheck} label="Today's jobs" value={today} note="On your schedule" onClick={() => onFilter('Today')}/>
