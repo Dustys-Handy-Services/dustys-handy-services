@@ -161,6 +161,9 @@ function App({ onSignOut }) {
   const [selectedBookingId, setSelectedBookingId] = useState(null);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [customerWorkCard, setCustomerWorkCard] = useState(null);
+  React.useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+  }, [page, selectedBookingId, selectedCustomer, customerWorkCard]);
   const [bookingFilter, setBookingFilter] = useState('All');
   const [expenses, setExpenses] = useState([]);
   const [loadingExpenses, setLoadingExpenses] = useState(true);
