@@ -1199,6 +1199,7 @@ function PaymentsPage({ jobs, payments = [], loading, loadingPayments, onView })
   </>;
 }
 function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
+  const [showInvoice, setShowInvoice] = useState(false);
   const [showCompletionMessage, setShowCompletionMessage] = useState(false);
   const [mileageInput, setMileageInput] = useState(String(job.businessMiles || 0));
   const [savingMileage, setSavingMileage] = useState(false);
@@ -1291,6 +1292,22 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
     <button className="text-button back-to-bookings" onClick={onBack}>‹ Back to bookings</button>
     <PageHeading eyebrow="BOOKING DETAILS" title={job.customer || 'Customer booking'} desc={job.service}/>
     <div className="details-status-row"><span className={job.status === 'Completed' ? 'status completed' : job.status === 'Declined' ? 'status declined' : pending || awaiting ? 'status pending' : 'status approved'}>{job.status}</span>{job.proposalStatus && <span className="proposal-status">Revised offer: {job.proposalStatus === 'awaiting_customer' ? 'Waiting for customer response' : job.proposalStatus === 'accepted' ? 'Accepted by customer' : 'Declined by customer'}</span>}</div>
+    <button className="secondary" onClick={()=>setShowInvoice(v=>!v)}>{showInvoice?'Hide invoice':'View invoice'}</button>
+    {showInvoice && <section className="panel details-panel" style={{margin:'12px 0',overflowWrap:'anywhere'}}>
+      <h3>Dusty's Handy Services</h3><small>Invoice preview · {paymentLabel}</small>
+      <p><b>Customer</b><span>{job.customer}</span></p>
+      <p><b>Job address</b><span>{job.address || 'Not provided'}</span></p>
+      <p><b>Service date</b><span>{job.rawDate || job.date}</span></p>
+      <hr/>
+      <p><b>{job.service} · Service &amp; adjustments</b><span>${(Number(job.price || 0)-jobMaterials.reduce((sum,item)=>sum+Number(item.customer_charge||0),0)).toFixed(2)}</span></p>
+      {jobMaterials.map(item=><p key={item.id}><span>{item.item_name} · Qty {Number(item.quantity)}</span><strong>{Number(item.customer_charge||0)===0?'Included':'$'+Number(item.customer_charge).toFixed(2)}</strong></p>)}
+      <hr/>
+      <p><b>Job total</b><strong>${Number(job.price||0).toFixed(2)}</strong></p>
+      <p><b>Payments received</b><span>${amountPaid.toFixed(2)}</span></p>
+      <p><b>Remaining balance</b><strong>${remaining.toFixed(2)}</strong></p>
+      <p><b>Tips (separate)</b><span>${jobTipTotal.toFixed(2)}</span></p>
+      <small>Thank you for supporting a local small business! This preview reflects the current work card.</small>
+    </section>}
     <div className="details-grid">
       <section className="panel details-panel"><h3>Appointment</h3><p><b>Service</b><span>{job.service}</span></p><p><b>Date</b><span>{job.rawDate || job.date}</span></p><p><b>Time</b><span>{job.time}</span></p><p><b>Duration</b><span>{job.duration ? job.duration + ' hours' : 'Quote required'}</span></p><p><b>Price</b><span>{job.price ? '$' + Number(job.price).toFixed(2) : 'Quote required'}</span></p><p><b>Booking type</b><span>{job.type}</span></p></section>
       <section className="panel details-panel"><h3>Customer contact</h3><p><b>Name</b><span>{job.customer}</span></p><p><b>Phone</b><span>{job.phone || 'Not provided'}</span></p><p><b>Email</b><span>{job.email || 'Not provided'}</span></p><p><b>Job address</b><span>{job.address || 'Not provided'}</span></p><div className="details-contact-actions">{job.phone && <><a className="secondary" href={'tel:' + job.phone}><Phone size={15}/> Call</a><a className="secondary" href={'sms:' + job.phone}>Text</a></>}</div></section>
