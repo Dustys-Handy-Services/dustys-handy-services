@@ -1962,6 +1962,7 @@ function CustomerProposal() {
           <p><strong>Agreed price:</strong> ${Number(proposal.price).toFixed(2)}</p>
           {proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}
           {calendarData ? <div className="modal-actions calendar-actions"><a className="primary" href={calendarData.google} target="_blank" rel="noreferrer">Add to Google Calendar</a><button className="primary" type="button" onClick={downloadAppleCalendar}>Add to Apple Calendar</button></div> : <p className="customer-disclaimer">Dusty will confirm the scheduling details for this quote-required job.</p>}
+          {proposal.proposal_type==='reschedule' && calendarData && <p className="customer-disclaimer"><strong>Already saved your original appointment to your calendar?</strong> Please remove the old calendar event before adding your new appointment.</p>}
           <p className="customer-disclaimer">You can take a screenshot of these details for your records.</p>
         </div>}
       </div> : proposal ? <div className="customer-success">
