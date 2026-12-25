@@ -1353,6 +1353,42 @@ function PaymentsPage({ jobs, payments = [], loading, loadingPayments, onView })
     {loadingPayments ? <div className="empty">Loading payment history…</div> : payments.length ? <div className="payment-list">{payments.map(item => { const job = jobs.find(entry => entry.id === item.booking_id); return <div className="payment-row" key={item.id}><span className="payment-row-main"><strong>{job?.customer || 'Booking'}</strong><small>{job ? job.service + ' · ' : ''}{item.payment_date || 'Historical date not recorded'} · {item.payment_method}</small>{item.is_historical && <small>Opening balance transferred from previous records</small>}</span><span className="payment-row-balance"><strong>${Number(item.amount).toFixed(2)}</strong></span></div>; })}</div> : <div className="empty">No individual payments recorded yet.</div>}
   </>;
 }
+function AppointmentSharing({job}){
+  const [link,setLink]=useState('');
+  const [notice,setNotice]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [open,setOpen]=useState(false);
+  const phone=String(job.phone||'').replace(/[^+\d]/g,'');
+  const sms=link?'sms:'+phone+'?&body='+encodeURIComponent("Hi "+job.customer+", here's your appointment link from Dusty's Handy Services! You can review your booking, request changes or send me a message here: "+link+"\n\nThanks for choosing Dusty's! 😊🛠️"):'';
+  async function manage(action){
+    setBusy(true);setNotice('');
+    try{
+      const {data:{user},error:authError}=await supabase.auth.getUser();
+      if(authError||!user)throw new Error('Please sign in again.');
+      if(action==='disable'){
+        const {error}=await supabase.from('appointment_links').update({is_active:false}).eq('booking_id',job.id);
+        if(error)throw error;
+        setLink('');setNotice('Appointment link disabled.');return;
+      }
+      let {data:record,error}=await supabase.from('appointment_links').select('token,is_active').eq('booking_id',job.id).maybeSingle();
+      if(error)throw error;
+      if(!record||!record.is_active){
+        const result=await supabase.from('appointment_links').upsert({booking_id:job.id,owner_id:user.id,token:crypto.randomUUID(),is_active:true},{onConflict:'booking_id'}).select('token,is_active').single();
+        if(result.error)throw result.error;
+        record=result.data;
+      }
+      const url=new URL(window.location.pathname,window.location.origin);
+      url.hash='appointment='+record.token;
+      setLink(url.href);
+    }catch(error){setNotice(error.message||'Could not prepare appointment link.');}finally{setBusy(false);}
+  }
+  return <section className="panel details-panel" style={{margin:'12px 0',overflowWrap:'anywhere'}}>
+    <button className="secondary" onClick={()=>setOpen(v=>!v)}>{open?'Hide appointment sharing':'Manage appointment link'}</button>
+    {open&&<><h3>Customer appointment link</h3><small>Share one secure link for current appointment details and customer requests.</small><div className="modal-actions"><button className="primary" disabled={busy} onClick={()=>manage('get')}>{busy?'Working…':'Get appointment link'}</button><button className="secondary" disabled={busy} onClick={()=>{if(window.confirm('Disable the existing appointment link?'))manage('disable');}}>Disable link</button></div>
+    {link&&<div style={{marginTop:12}}><a href={link} target="_blank" rel="noreferrer">Open customer appointment</a><p style={{display:'block',userSelect:'text'}}>{link}</p><div className="modal-actions">{phone&&<a className="primary" href={sms}>Text appointment link</a>}<button className="secondary" onClick={()=>navigator.clipboard.writeText(link).then(()=>setNotice('Link copied.')).catch(()=>setNotice('Copy unavailable. Select the link above to copy it.'))}>Copy link</button></div></div>}{notice&&<small role="status">{notice}</small>}</>}
+  </section>;
+}
+
 function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
   const [showInvoice, setShowInvoice] = useState(false);
   const [invoiceBusy,setInvoiceBusy]=useState(false);
@@ -1475,6 +1511,7 @@ function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, on
     <button className="text-button back-to-bookings" onClick={onBack}>‹ {backLabel}</button>
     <PageHeading eyebrow="BOOKING DETAILS" title={job.customer || 'Customer booking'} desc={job.service}/>
     <div className="details-status-row"><span className={job.status === 'Completed' ? 'status completed' : job.status === 'Declined' ? 'status declined' : pending || awaiting ? 'status pending' : 'status approved'}>{job.status}</span>{job.proposalStatus && <span className="proposal-status">Revised offer: {job.proposalStatus === 'awaiting_customer' ? 'Waiting for customer response' : job.proposalStatus === 'accepted' ? 'Accepted by customer' : 'Declined by customer'}</span>}</div>
+    {job.status==='Approved'&&<AppointmentSharing key={job.id} job={job}/>}
     <button className="primary" onClick={()=>setShowInvoice(v=>!v)}>{showInvoice?'Hide invoice':'View invoice'}</button>
     {showInvoice && <section className="panel details-panel" style={{margin:'12px 0',overflowWrap:'anywhere'}}>
       <h3>Dusty's Handy Services</h3><small>Invoice preview · {paymentLabel}</small>
