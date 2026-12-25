@@ -141,7 +141,15 @@ function mapDatabaseBooking(row) {
 }
 
 function App({ onSignOut }) {
-  const [page, setPage] = useState('Dashboard');
+  const [page, setPage] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem('dustys-owner-page');
+      return ['Dashboard','Bookings','Calendar','Messages','Business Overview','Payments','Mileage','Expenses','Inventory','Tips','Services','Settings'].includes(saved) ? saved : 'Dashboard';
+    } catch { return 'Dashboard'; }
+  });
+  useEffect(() => {
+    try { sessionStorage.setItem('dustys-owner-page', page); } catch {}
+  }, [page]);
   const [jobs, setJobs] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
