@@ -1200,6 +1200,34 @@ function PaymentsPage({ jobs, payments = [], loading, loadingPayments, onView })
 }
 function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
   const [showInvoice, setShowInvoice] = useState(false);
+  const [invoiceBusy,setInvoiceBusy]=useState(false);
+  const [invoiceNotice,setInvoiceNotice]=useState('');
+  const manageInvoice=async(action)=>{
+    setInvoiceBusy(true);setInvoiceNotice('');
+    try {
+      const {data:{user},error:authError}=await supabase.auth.getUser();
+      if(authError||!user) throw new Error('Please sign in again.');
+      if(action==='revoke'){
+        const {error}=await supabase.from('invoice_links').update({is_active:false}).eq('booking_id',job.id);
+        if(error)throw error;
+        setInvoiceNotice('Invoice link disabled.');return;
+      }
+      let {data:link,error}=await supabase.from('invoice_links').select('token,is_active').eq('booking_id',job.id).maybeSingle();
+      if(error)throw error;
+      if(!link||!link.is_active){
+        const token=crypto.randomUUID();
+        const result=await supabase.from('invoice_links').upsert({booking_id:job.id,owner_id:user.id,token,is_active:true},{onConflict:'booking_id'}).select('token,is_active').single();
+        if(result.error)throw result.error;
+        link=result.data;
+      }
+      const url=new URL(window.location.pathname,window.location.origin);
+      url.hash='invoice='+link.token;
+      const message="Thanks for choosing Dusty's Handy Services! I appreciate your business. Here's your invoice: "+url.href+"\n\nIf you ever need a hand again, I'd be happy to help! 😊🛠️";
+      setInvoiceNotice(url.href);
+      if(action==='send')window.location.href='sms:'+String(job.phone||'').replace(/[^+\d]/g,'')+'?&body='+encodeURIComponent(message);
+    }catch(e){setInvoiceNotice(e.message||'Could not prepare invoice.');}finally{setInvoiceBusy(false);}
+  };
+
   const [showCompletionMessage, setShowCompletionMessage] = useState(false);
   const [mileageInput, setMileageInput] = useState(String(job.businessMiles || 0));
   const [savingMileage, setSavingMileage] = useState(false);
@@ -1306,6 +1334,13 @@ function BookingDetails({job, onBack, onStatus, onPayment, onMileage, onSaveExpe
       <p><b>Payments received</b><span>${amountPaid.toFixed(2)}</span></p>
       <p><b>Remaining balance</b><strong>${remaining.toFixed(2)}</strong></p>
       <small>Thank you for supporting a local small business! This preview reflects the current work card.</small>
+      <div className="details-contact-actions" style={{flexWrap:'wrap',marginTop:12}}>
+        <button className="primary" disabled={invoiceBusy||!job.phone} onClick={()=>manageInvoice('send')}>Send invoice</button>
+        <button className="secondary" disabled={invoiceBusy} onClick={()=>manageInvoice('link')}>Get invoice link</button>
+        <button className="secondary" disabled={invoiceBusy} onClick={()=>{if(window.confirm('Disable the existing customer invoice link?'))manageInvoice('revoke');}}>Disable link</button>
+      </div>
+      {invoiceNotice&&<div style={{marginTop:12,overflowWrap:'anywhere'}}>{invoiceNotice.startsWith('https://')?<><a href={invoiceNotice} target="_blank" rel="noreferrer">Open customer invoice</a><p style={{display:'block',userSelect:'text'}}>{invoiceNotice}</p><button className="secondary" onClick={()=>navigator.clipboard.writeText(invoiceNotice).catch(()=>setInvoiceNotice('Copy unavailable. Use Get invoice link to try again.'))}>Copy link</button></>:<small role="status">{invoiceNotice}</small>}</div>}
+
     </section>}
     <div className="details-grid">
       <section className="panel details-panel"><h3>Appointment</h3><p><b>Service</b><span>{job.service}</span></p><p><b>Date</b><span>{job.rawDate || job.date}</span></p><p><b>Time</b><span>{job.time}</span></p><p><b>Duration</b><span>{job.duration ? job.duration + ' hours' : 'Quote required'}</span></p><p><b>Price</b><span>{job.price ? '$' + Number(job.price).toFixed(2) : 'Quote required'}</span></p><p><b>Booking type</b><span>{job.type}</span></p></section>
@@ -2106,6 +2141,49 @@ function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchase
     </>}
   </>;
 }
+
+function SharedInvoice(){
+  const [invoice,setInvoice]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    const token=new URLSearchParams(window.location.hash.slice(1)).get('invoice');
+    if(!token){setFailed(true);setLoading(false);return;}
+    let active=true;
+    supabase.rpc('get_shared_invoice',{p_token:token}).then(({data,error})=>{
+      if(!active)return;
+      if(error||!data)setFailed(true);else setInvoice(data);
+      setLoading(false);
+    }).catch(()=>{if(active){setFailed(true);setLoading(false);}});
+    return ()=>{active=false;};
+  },[]);
+  const money=n=>Number(n||0).toLocaleString('en-US',{style:'currency',currency:'USD'});
+  const materials=invoice?.materials||[];
+  const total=Number(invoice?.total||0);
+  const paid=Math.min(total,Math.max(0,Number(invoice?.amount_paid||0)));
+  const balance=Math.max(0,total-paid);
+  return <div className="customer-page">
+    <style>{'@media print { .invoice-print-button { display:none !important; } .customer-page { background:white !important; } }'}</style>
+    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div></header>
+    <main className="customer-content">
+      <div className="customer-hero"><div className="eyebrow">DUSTY'S HANDY SERVICES</div><h1>Your invoice</h1></div>
+      {loading?<p>Loading your invoice…</p>:failed?<p>This invoice link is unavailable. Please contact Dusty's Handy Services for an updated link.</p>:<section className="panel details-panel" style={{overflowWrap:'anywhere'}}>
+        <h3>{balance===0?'Paid in full':paid>0?'Partially paid':'Balance due'}</h3>
+        <p><b>Customer</b><span>{invoice.customer}</span></p>
+        <p><b>Job address</b><span>{invoice.address}</span></p>
+        <p><b>Service date</b><span>{invoice.booking_date}</span></p><hr/>
+        <p><b>{invoice.service} · Service &amp; adjustments</b><span>{money(total-materials.reduce((sum,m)=>sum+Number(m.charge||0),0))}</span></p>
+        {materials.map((m,i)=><p key={i}><span>{m.name} · Qty {m.quantity}</span><strong>{Number(m.charge||0)===0?'Included':money(m.charge)}</strong></p>)}
+        <hr/><p><b>Job total</b><strong>{money(total)}</strong></p>
+        <p><b>Payments received</b><span>{money(paid)}</span></p>
+        <p><b>Remaining balance</b><strong>{money(balance)}</strong></p>
+        <p style={{display:'block'}}>Thank you for supporting a local small business! 😊🛠️</p>
+        <button className="secondary invoice-print-button" onClick={()=>window.print()}>Print / save invoice</button>
+      </section>}
+    </main>
+  </div>;
+}
+
 const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
 const isProposalLink = new URLSearchParams(window.location.search).has('proposal');
-createRoot(document.getElementById('root')).render(isRecoveryLink ? <PasswordRecovery/> : isProposalLink ? <CustomerProposal/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
+createRoot(document.getElementById('root')).render(window.location.hash.startsWith('#invoice=') ? <SharedInvoice/> : isRecoveryLink ? <PasswordRecovery/> : isProposalLink ? <CustomerProposal/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
