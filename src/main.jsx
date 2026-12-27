@@ -3080,6 +3080,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   const [createFilterInventory,setCreateFilterInventory]=useState(false);
   const [inventorySearch,setInventorySearch]=useState('');
   const [activeSuggestion,setActiveSuggestion]=useState('');
+  const [selectedFilterHint,setSelectedFilterHint]=useState('');
   const [scanMode,setScanMode]=useState('');
   const [loading,setLoading]=useState(true);
   const [loadError,setLoadError]=useState('');
@@ -3103,17 +3104,27 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     }).catch(()=>{if(active){setLoadError('Could not load the equipment catalog. Please try again.');setLoading(false);}});
     return()=>{active=false;lookupVersion.current++;};
   },[refresh]);
+  // On mobile Safari, tapping a suggestion can blur the input without focusing the button.
+  // Do not dismiss on blur: a click must be able to reach the mounted suggestion.
+  useEffect(()=>{
+    if(!activeSuggestion)return;
+    const outside=event=>{
+      if(!event.target?.closest?.('[data-catalog-search]'))setActiveSuggestion('');
+    };
+    document.addEventListener('pointerdown',outside,true);
+    return()=>document.removeEventListener('pointerdown',outside,true);
+  },[activeSuggestion]);
   const selected=equipment.find(item=>item.id===selectedId);
   const sorted=items=>[...items].sort((a,b)=>String(a.name||'').localeCompare(String(b.name||'')));
   const resetMessages=()=>{setError('');setNotice('');};
   const beginEquipment=(item=null,barcode='')=>{
     lookupVersion.current++;setLookup(false);setScanMode('');setFilterDraft(null);resetMessages();
-    setRecommended({...blankFilter,maintenance_action:'replace',create_inventory:true});setInventorySearch('');setPricing(blankPricing);setActiveSuggestion('');
+    setRecommended({...blankFilter,maintenance_action:'replace',create_inventory:true});setInventorySearch('');setPricing(blankPricing);setActiveSuggestion('');setSelectedFilterHint('');
     setDraft(item?{...blankEquipment,...item}:({...blankEquipment,barcode}));
   };
   const pricingFrom=item=>item?{supplier_unit_cost:item.supplier_unit_cost==null?'':String(item.supplier_unit_cost),supplier_shipping_per_unit:item.supplier_shipping_per_unit==null?'':String(item.supplier_shipping_per_unit),selling_price:String(item.selling_price??0),markup:'20',dirty:false}:({...blankPricing});
   const beginFilter=(item=null)=>{
-    setScanMode('');resetMessages();setInventorySearch('');setActiveSuggestion('');setCreateFilterInventory(false);setPricing(pricingFrom(inventoryItems.find(i=>i.id===item?.inventory_item_id)));
+    setScanMode('');resetMessages();setInventorySearch('');setActiveSuggestion('');setSelectedFilterHint('');setCreateFilterInventory(false);setPricing(pricingFrom(inventoryItems.find(i=>i.id===item?.inventory_item_id)));
     setFilterDraft(item?{...blankFilter,...item,default_quantity:String(item.default_quantity||1),recommended_interval_days:item.recommended_interval_days==null?'':String(item.recommended_interval_days),inventory_item_id:item.inventory_item_id||''}:({...blankFilter}));
   };
   const openEquipment=item=>{lookupVersion.current++;setLookup(false);setDraft(null);setFilterDraft(null);setScanMode('');resetMessages();setSelectedId(item.id);};
@@ -3131,17 +3142,17 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   const filterBarcodeMatch=filterDraft?.barcode&&inventoryItems.find(i=>String(i.barcode||'').trim()===String(filterDraft.barcode).trim());
   const chooseInventory=id=>{
     const item=inventoryItems.find(i=>i.id===id);
-    const spec=item&&specs.find(f=>f.active!==false&&f.inventory_item_id===id&&f.id!==filterDraft?.id);
+    const spec=item&&specs.find(f=>f.active!==false&&(f.inventory_item_id===id||item.barcode&&normalize(f.barcode)===normalize(item.barcode))&&f.id!==filterDraft?.id);
     if(spec){useFilterSuggestion('filter',spec,item);return;}
-    setFilterDraft(current=>({...current,inventory_item_id:id,barcode:item?.barcode||current.barcode||'',name:current.name||item?.name||''}));setPricing(pricingFrom(item));setActiveSuggestion('');
+    setFilterDraft(current=>({...current,inventory_item_id:id,barcode:item?.barcode||current.barcode||'',name:item?.name||current.name||''}));setPricing(pricingFrom(item));setActiveSuggestion('');setSelectedFilterHint(item?'Inventory selected: '+item.name+' · saved pricing loaded.':'');
   };
   const updateRecommended=(key,value)=>setRecommended(current=>({...current,[key]:value}));
   const recommendedInventory=inventoryItems.find(i=>i.id===recommended.inventory_item_id);
   const chooseRecommendedInventory=id=>{
     const item=inventoryItems.find(i=>i.id===id);
-    const spec=item&&specs.find(f=>f.active!==false&&f.inventory_item_id===id);
+    const spec=item&&specs.find(f=>f.active!==false&&(f.inventory_item_id===id||item.barcode&&normalize(f.barcode)===normalize(item.barcode)));
     if(spec){useFilterSuggestion('recommended',spec,item);return;}
-    setRecommended(current=>({...current,inventory_item_id:id,name:current.name||item?.name||'',barcode:item?.barcode||current.barcode||''}));setPricing(pricingFrom(item));setActiveSuggestion('');
+    setRecommended(current=>({...current,inventory_item_id:id,name:item?.name||current.name||'',barcode:item?.barcode||current.barcode||''}));setPricing(pricingFrom(item));setActiveSuggestion('');setSelectedFilterHint(item?'Inventory selected: '+item.name+' · saved pricing loaded.':'');
   };
   const compactCatalog=value=>normalize(value).replace(/[×✕]/g,'x').replace(/[^a-z0-9]/g,'');
   const catalogScore=(query,primary,values)=>{
@@ -3166,6 +3177,8 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     instructions_url:spec.instructions_url||'',product_url:spec.product_url||''
   });
   const useFilterSuggestion=(mode,spec,item)=>{
+    // An inventory-only search result should also reuse a compatible saved specification when available.
+    if(!spec&&item)spec=specs.find(f=>f.active!==false&&(f.inventory_item_id===item.id||item.barcode&&normalize(f.barcode)===normalize(item.barcode)));
     const product=item||activeInventoryFor(spec);
     if(pricing.dirty&&!window.confirm('Select this saved filter and replace the unsaved pricing currently entered?'))return;
     if(mode==='filter'&&spec?.equipment_id===selectedId&&spec.id!==filterDraft?.id){
@@ -3181,6 +3194,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     });
     if(mode==='filter')setCreateFilterInventory(false);
     setPricing(pricingFrom(product));setActiveSuggestion('');setInventorySearch('');resetMessages();
+    setSelectedFilterHint('Loaded '+(spec?.name||product?.name||'saved filter')+(product?' · inventory price $'+Number(product.selling_price||0).toFixed(2):' · saved specifications')+'. Confirm compatibility.');
     setNotice(product?'Saved filter selected and inventory pricing loaded. Confirm compatibility with this appliance.':'Saved filter details loaded. Confirm compatibility and maintenance recommendations before saving.');
   };
   const equipmentSuggestions=(key,value)=>equipment.filter(item=>item.active!==false&&item.id!==draft?.id).map(item=>({item,score:catalogScore(value,item[key],[item.name,item.equipment_type,item.manufacturer,item.model_number,item.manufacturer_part_number,item.serial_number,item.barcode])})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||String(a.item.name).localeCompare(String(b.item.name))).slice(0,5);
@@ -3382,17 +3396,17 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     const target=mode+':'+key;
     const canSuggest=mode==='equipment'?['manufacturer','model_number','serial_number','manufacturer_part_number','barcode'].includes(key):['name','filter_manufacturer','filter_part_number','filter_size','filter_rating','barcode'].includes(key);
     const matches=canSuggest&&activeSuggestion===target?(mode==='equipment'?equipmentSuggestions(key,value):filterSuggestions(key,value,mode)):[];
-    return <div key={target} style={{minWidth:0}} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setActiveSuggestion(current=>current===target?'':current);}}>
+    return <div key={target} data-catalog-search={target} style={{minWidth:0}}>
       <label className="payment-input-label">{label}<input type={type} required={required} value={value??''} onFocus={()=>setActiveSuggestion(canSuggest?target:'')} onChange={e=>{update(key,e.target.value);setActiveSuggestion(canSuggest?target:'');}} onKeyDown={e=>{if(e.key==='Escape')setActiveSuggestion('');}} placeholder={placeholder} maxLength={type==='url'?2048:300} disabled={saving} autoComplete={canSuggest?'off':undefined}/></label>
       {matches.length>0&&<div style={{margin:'-4px 0 12px',border:'1px solid #d8e0da',borderRadius:8,background:'#fff',overflow:'hidden'}}><p style={{fontSize:12,fontWeight:600,margin:'8px 10px'}}>Saved matches</p>
         {matches.map(result=>{
           if(mode==='equipment'){
             const item=result.item;
-            return <button key={item.id} type="button" disabled={saving||lookup} onPointerDown={e=>e.preventDefault()} onClick={()=>{if((hasRecommended||draft?.id)&&!window.confirm('Open this saved equipment model? Unsaved changes in the current form will be discarded.'))return;setActiveSuggestion('');openEquipment(item);setNotice('Saved model opened.');}} style={{display:'block',width:'100%',textAlign:'left',padding:'11px 10px',background:'#fff',border:0,borderTop:'1px solid #e1e6e2',color:'#253b2b',whiteSpace:'normal',cursor:'pointer'}}><strong>{item.name}</strong><small style={{display:'block',marginTop:3,overflowWrap:'anywhere'}}>{[item.manufacturer,item.model_number,item.manufacturer_part_number].filter(Boolean).join(' · ')} · Open saved model</small></button>;
+            return <button key={item.id} type="button" disabled={saving||lookup} onClick={()=>{if((hasRecommended||draft?.id)&&!window.confirm('Open this saved equipment model? Unsaved changes in the current form will be discarded.'))return;setActiveSuggestion('');openEquipment(item);setNotice('Saved model opened.');}} style={{display:'block',width:'100%',textAlign:'left',padding:'11px 10px',background:'#fff',border:0,borderTop:'1px solid #e1e6e2',color:'#253b2b',whiteSpace:'normal',cursor:'pointer'}}><strong>{item.name}</strong><small style={{display:'block',marginTop:3,overflowWrap:'anywhere'}}>{[item.manufacturer,item.model_number,item.manufacturer_part_number].filter(Boolean).join(' · ')} · Open saved model</small></button>;
           }
           const {spec,item}=result;
           const source=equipment.find(e=>e.id===spec?.equipment_id);
-          return <button key={spec?'spec-'+spec.id:'item-'+item.id} type="button" disabled={saving} onPointerDown={e=>e.preventDefault()} onClick={()=>useFilterSuggestion(mode,spec,item)} style={{display:'block',width:'100%',textAlign:'left',padding:'11px 10px',background:'#fff',border:0,borderTop:'1px solid #e1e6e2',color:'#253b2b',whiteSpace:'normal',cursor:'pointer'}}><strong style={{overflowWrap:'anywhere'}}>{spec?.name||item?.name}</strong><small style={{display:'block',marginTop:3,overflowWrap:'anywhere'}}>{spec?[spec.filter_manufacturer,spec.filter_part_number,spec.filter_size,spec.filter_rating].filter(Boolean).join(' · '):item?.description||item?.barcode||'Inventory product'}{item?' · $'+Number(item.selling_price||0).toFixed(2):''}</small>{source&&<small style={{display:'block',marginTop:2,color:'#52675a'}}>Saved for {source.name}</small>}</button>;
+          return <button key={spec?'spec-'+spec.id:'item-'+item.id} type="button" disabled={saving} onClick={()=>useFilterSuggestion(mode,spec,item)} style={{display:'block',width:'100%',textAlign:'left',padding:'11px 10px',background:'#fff',border:0,borderTop:'1px solid #e1e6e2',color:'#253b2b',whiteSpace:'normal',cursor:'pointer'}}><strong style={{overflowWrap:'anywhere'}}>{spec?.name||item?.name}</strong><small style={{display:'block',marginTop:3,overflowWrap:'anywhere'}}>{spec?[spec.filter_manufacturer,spec.filter_part_number,spec.filter_size,spec.filter_rating].filter(Boolean).join(' · '):item?.description||item?.barcode||'Inventory product'}{item?' · $'+Number(item.selling_price||0).toFixed(2):''}</small>{source&&<small style={{display:'block',marginTop:2,color:'#52675a'}}>Saved for {source.name}</small>}</button>;
         })}
       </div>}
     </div>;
@@ -3438,6 +3452,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
         <p>Start typing a filter name, model or size to find saved matches, or enter a new filter.</p>
         <button type="button" className="secondary" disabled={saving||lookup} onClick={()=>setScanMode('recommended')}><ScanLine size={17}/> Scan filter barcode</button>
         {recommendedField('name','Filter name','Refrigerator water filter')}
+        {selectedFilterHint&&<p role="status" className="payment-help" style={{color:'#365843',fontWeight:600}}>{selectedFilterHint}</p>}
         {recommendedField('filter_manufacturer','Filter manufacturer','Brand')}
         {recommendedField('filter_part_number','Filter model / part number','Manufacturer part number')}
         {recommendedField('filter_size','Filter size / dimensions','If applicable')}
@@ -3462,6 +3477,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
       <button type="button" className="secondary" disabled={saving} onClick={()=>setScanMode('filter')}><ScanLine size={17}/> Scan filter barcode</button>
       {scanner}{status}
       {filterField('name','Filter name (required)','Return air filter, water filter…','text',true)}
+      {selectedFilterHint&&<p role="status" className="payment-help" style={{color:'#365843',fontWeight:600}}>{selectedFilterHint}</p>}
       {filterField('filter_manufacturer','Filter manufacturer','Brand')}
       {filterField('filter_part_number','Filter model / part number','Part number')}
       <div className="form-grid">{filterField('filter_size','Size / dimensions','16 × 25 × 1')}{filterField('filter_rating','Rating / specification','MERV, HEPA, micron rating…')}</div>
