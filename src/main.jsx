@@ -234,6 +234,7 @@ function App({ onSignOut }) {
   const [loadingInventoryAdjustments, setLoadingInventoryAdjustments] = useState(true);
   const [bookingMaterials, setBookingMaterials] = useState([]);
   const [loadingMaterials, setLoadingMaterials] = useState(true);
+  const [materialsReady, setMaterialsReady] = useState(false);
   const [serviceItems, setServiceItems] = useState([]);
   const [loadingServices, setLoadingServices] = useState(true);
 
@@ -332,7 +333,7 @@ function App({ onSignOut }) {
       const { data, error } = await supabase.from('booking_materials').select('*').order('created_at', { ascending: false });
       if (!active) return;
       if (error) setNotice('We could not load job materials. Please refresh and try again.');
-      else setBookingMaterials(data || []);
+      else { setBookingMaterials(data || []); setMaterialsReady(true); }
       setLoadingMaterials(false);
     }
     loadBookingMaterials();
@@ -950,7 +951,7 @@ function App({ onSignOut }) {
     {showForm && <BookingModal customerProfile={bookingCustomer} onClose={() => {setShowForm(false);setBookingCustomer(null);}} onSave={addBooking}/>}
     {approvalJob && <CustomerApprovalModal job={approvalJob} onClose={()=>setApprovalJob(null)} onSaved={(customerId,warning)=>{setJobs(current=>current.map(j=>j.id===approvalJob.id?{...j,status:'Approved',businessCustomerId:customerId}:j));setApprovalJob(null);setNotice(warning||'Booking approved and customer linked.');}}/>}
     {proposalJob && proposalJob.status!=='Approved' && !proposalJob.businessCustomerId && <CustomerApprovalModal job={proposalJob} linkOnly onClose={()=>setProposalJob(null)} onSaved={(customerId,warning)=>{setJobs(current=>current.map(j=>j.id===proposalJob.id?{...j,businessCustomerId:customerId}:j));setProposalJob(current=>({...current,businessCustomerId:customerId}));if(warning)setNotice(warning);}}/>}
-    {proposalJob && (proposalJob.businessCustomerId || proposalJob.status==='Approved') && <ProposalModal job={proposalJob} onClose={() => setProposalJob(null)} onSend={details => createProposal(proposalJob, details)}/>}
+    {proposalJob && (proposalJob.businessCustomerId || proposalJob.status==='Approved') && <ProposalModal job={proposalJob} materialCharge={materialsReady ? bookingMaterials.filter(entry=>entry.booking_id===proposalJob.id).reduce((sum,entry)=>sum+Number(entry.customer_charge||0),0) : null} onClose={() => setProposalJob(null)} onSend={details => createProposal(proposalJob, details)}/>}
   </div>;
 }
 
@@ -1842,12 +1843,37 @@ function SettingsPage() {
 }
 
 
-function ProposalModal({ job, onClose, onSend }) {
+function proposalLaborRate(duration) {
+  const hours = Number(duration);
+  return duration === 'quote' || !Number.isFinite(hours) || hours < 1 ? null : 75 + Math.round((hours - 1) * 2) * 25;
+}
+
+function revisedTotalForDuration(total, before, after, materialCharge) {
+  const previousLabor = proposalLaborRate(before);
+  const nextLabor = proposalLaborRate(after);
+  if (nextLabor === null) return total;
+  const enteredTotal = String(total).trim() === '' ? NaN : Number(total);
+  // Existing job totals already include charged materials and any custom adjustment.
+  // Apply only the labor-rate difference so neither is silently added twice.
+  if (previousLabor !== null && Number.isFinite(enteredTotal)) {
+    return String(Math.round(Math.max(0, materialCharge ?? 0, enteredTotal + nextLabor - previousLabor) * 100) / 100);
+  }
+  // A quote has no hourly baseline. Start with the standard labor plus known materials.
+  if (materialCharge !== null) return String(Math.round((nextLabor + materialCharge) * 100) / 100);
+  // Avoid guessing the amount of materials if their records could not be loaded.
+  return total;
+}
+
+function ProposalModal({ job, materialCharge, onClose, onSend }) {
   const reschedule=job.status==='Approved';
   const [date, setDate] = useState(job.rawDate || '');
   const [time, setTime] = useState(job.rawTime || '09:00');
-  const [duration, setDuration] = useState(job.duration ? String(job.duration) : '1');
-  const [price, setPrice] = useState(String(job.price || 75));
+  const [duration, setDuration] = useState(job.duration ? String(job.duration) : 'quote');
+  const [price, setPrice] = useState(String(job.price ?? proposalLaborRate(duration) ?? 0));
+  const changeDuration = next => {
+    setPrice(current => revisedTotalForDuration(current, duration, next, materialCharge));
+    setDuration(next);
+  };
   const [notes, setNotes] = useState(job.notes || '');
   const [proposalMessage, setProposalMessage] = useState('');
   const [saving, setSaving] = useState(false);
@@ -1864,7 +1890,8 @@ function ProposalModal({ job, onClose, onSend }) {
       <p>{reschedule?'Your original appointment remains confirmed until the customer accepts the new date and time.':'Update the details below. The customer will receive a text with a secure link to review the changes.'}</p>
       <label>Customer<input value={job.customer} readOnly/></label>
       <div className="form-grid"><label>New date<input type="date" required value={date} onChange={e=>setDate(e.target.value)}/></label><label>New time<select required value={time} onChange={e=>setTime(e.target.value)}>{Array.from({length:96},(_,i)=>{const h=Math.floor(i/4),m=(i%4)*15,v=`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`;return <option key={v} value={v}>{new Date(2000,0,1,h,m).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</option>;})}</select></label></div>
-      <div className="form-grid"><label>Duration<select disabled={reschedule} value={duration} onChange={e=>setDuration(e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours===1?'hour':'hours'}</option>)}<option value="quote">Quote required</option></select></label><label>Proposed price ($)<input type="number" min="0" step="0.01" required disabled={reschedule} value={price} onChange={e=>setPrice(e.target.value)}/></label></div>
+      <div className="form-grid"><label>Duration<select disabled={reschedule} value={duration} onChange={e=>changeDuration(e.target.value)}>{Array.from({length:15},(_,i)=>(i+2)/2).map(hours=><option key={hours} value={hours}>{hours} {hours===1?'hour':'hours'}</option>)}<option value="quote">Quote required</option></select></label><label>Proposed total ($)<input type="number" min="0" step="0.01" required disabled={reschedule} value={price} onChange={e=>setPrice(e.target.value)}/></label></div>
+      {!reschedule && <small className="payment-help">{materialCharge !== null ? `Existing material charges: ${materialCharge.toFixed(2)}. ` : 'Material charges could not be verified yet. '}{duration==='quote' ? 'Enter the total quote, including any charged materials.' : 'Time changes adjust labor by $25 per half-hour. You can still edit the total. Confirm the total includes all materials before sending.'}</small>}
       <label>Job details<textarea rows="3" disabled={reschedule} value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Updated job details or notes"/></label>
       <label>Message to customer <span className="optional">(optional)</span><textarea rows="3" maxLength={1000} value={proposalMessage} onChange={e=>setProposalMessage(e.target.value)} placeholder="Explain a change, offer an alternative, or add a personal note."/></label>
       <small className="payment-help">Included in the text and the online proposal conversation, separate from the job details.</small>
