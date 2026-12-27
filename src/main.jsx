@@ -3040,7 +3040,7 @@ async function lookupEquipmentUPC(code){
 }
 
 function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventory}){
-  const blankEquipment={name:'',equipment_type:'',manufacturer:'',model_number:'',barcode:'',manufacturer_url:'',notes:''};
+  const blankEquipment={name:'',equipment_type:'',manufacturer:'',model_number:'',serial_number:'',manufacturer_part_number:'',barcode:'',manufacturer_url:'',notes:''};
   const blankFilter={name:'',filter_manufacturer:'',filter_part_number:'',filter_size:'',filter_rating:'',barcode:'',maintenance_action:'inspect',recommended_interval:'',recommended_interval_days:'',default_quantity:'1',instructions_url:'',product_url:'',inventory_item_id:'',notes:''};
   const actionLabels={inspect:'Inspect',clean:'Clean',replace:'Replace',clean_or_replace:'Clean or replace'};
   const [equipment,setEquipment]=useState([]);
@@ -3132,19 +3132,21 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     setLookup(false);
     if(product){
       setDraft(current=>current&&current.barcode===code?({...current,name:current.name||product.name,manufacturer:current.manufacturer||product.brand}):current);
-      setNotice('Product listing found. Confirm the manufacturer and model number from the equipment label before saving.');
+      setNotice('Product listing found. Confirm the manufacturer, model and part number from the equipment label before saving.');
     }else setNotice('Barcode captured. No verified product listing found; enter the equipment details manually.');
   };
   const saveEquipment=async e=>{
     e.preventDefault();if(saving||lookup||duplicate)return;
-    const name=String(draft.name||'').trim()||[draft.manufacturer,draft.model_number,draft.equipment_type].map(v=>String(v||'').trim()).filter(Boolean).join(' ');
     const type=String(draft.equipment_type||'').trim();
+    const modelOrPart=String(draft.model_number||'').trim()||String(draft.manufacturer_part_number||'').trim();
+    const generatedName=[draft.manufacturer,modelOrPart,type].map(v=>String(v||'').trim()).filter(Boolean).join(' ');
+    const name=modelOrPart?generatedName:String(draft.name||'').trim()||generatedName;
     const url=catalogSafeUrl(draft.manufacturer_url);
-    if(!name||!type){setError('Enter an equipment type and name.');return;}
+    if(!type){setError('Enter an equipment type.');return;}
     if(draft.manufacturer_url&&!url){setError('Enter a complete manufacturer link beginning with https:// or http://.');return;}
     setSaving(true);resetMessages();
     try{
-      const payload={name,equipment_type:type,manufacturer:textOrNull(draft.manufacturer),model_number:textOrNull(draft.model_number),barcode:textOrNull(draft.barcode),manufacturer_url:url||null,notes:textOrNull(draft.notes),updated_at:new Date().toISOString()};
+      const payload={name,equipment_type:type,manufacturer:textOrNull(draft.manufacturer),model_number:textOrNull(draft.model_number),serial_number:textOrNull(draft.serial_number),manufacturer_part_number:textOrNull(draft.manufacturer_part_number),barcode:textOrNull(draft.barcode),manufacturer_url:url||null,notes:textOrNull(draft.notes),updated_at:new Date().toISOString()};
       const query=draft.id?supabase.from('equipment_catalog').update(payload).eq('id',draft.id).select().single():supabase.from('equipment_catalog').insert(payload).select().single();
       const {data,error}=await query;if(error)throw error;
       setEquipment(current=>sorted([...current.filter(i=>i.id!==data.id),data]));setSelectedId(data.id);setDraft(null);setNotice('Equipment saved.');
@@ -3212,18 +3214,21 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
       {status}
       {duplicate&&<div className="proposal-review"><strong>Existing equipment found</strong><p>{duplicate.name} {duplicate.model_number||''}</p><button type="button" className="secondary" onClick={()=>openEquipment(duplicate)}>Open existing equipment</button></div>}
       <label className="payment-input-label">Equipment type (required)<input list="catalog-equipment-types" required value={draft.equipment_type||''} onChange={e=>updateEquipment('equipment_type',e.target.value)} placeholder="Furnace, refrigerator, dishwasher…"/><datalist id="catalog-equipment-types">{['Furnace / HVAC','Refrigerator','Dishwasher','Washing machine','Dryer','Range hood','Reverse osmosis system','Whole-house water filter','Air purifier','Other equipment'].map(type=><option key={type} value={type}/>)}</datalist></label>
-      {field(draft.name,'name','Equipment name (optional)','Generated from type, brand and model if blank')}
       {field(draft.manufacturer,'manufacturer','Manufacturer','Brand')}
       {field(draft.model_number,'model_number','Model number','From the manufacturer label')}
+      {field(draft.serial_number,'serial_number','Serial number (reference only)','Unique serial number from this appliance')}
+      <p className="payment-help">The serial number belongs to this individual appliance and will not be copied into other homes.</p>
+      {field(draft.manufacturer_part_number,'manufacturer_part_number','Manufacturer part number','Manufacturer item or part number')}
       {field(draft.barcode,'barcode','Product barcode','Scan or enter barcode')}
       {field(draft.manufacturer_url,'manufacturer_url','Official manufacturer instructions link','https://…','url')}
-      {(draft.manufacturer||draft.model_number)&&<p><a href={manualSearch(draft.manufacturer,draft.model_number,draft.equipment_type)} target="_blank" rel="noopener noreferrer">Find manufacturer instructions ↗</a></p>}
+      {(draft.manufacturer||draft.model_number||draft.manufacturer_part_number)&&<p><a href={manualSearch(draft.manufacturer,draft.model_number||draft.manufacturer_part_number,draft.equipment_type)} target="_blank" rel="noopener noreferrer">Find manufacturer instructions ↗</a></p>}
       <label className="payment-input-label">General equipment notes<textarea rows={3} value={draft.notes||''} onChange={e=>updateEquipment('notes',e.target.value)} placeholder="Reusable notes about this model, not customer information."/></label>
       <div className="modal-actions" style={{flexWrap:'wrap'}}><button type="button" className="secondary" disabled={saving} onClick={cancelEditor}>Cancel</button><button className="primary" type="submit" disabled={saving||lookup||!!duplicate}>{saving?'Saving…':'Save equipment'}</button></div>
     </form></>;
   if(selected&&filterDraft)return <><PageHeading eyebrow="EQUIPMENT CATALOG" title={filterDraft.id?'Edit filter specification':'Add filter specification'} desc={selected.name}/>
     <button type="button" className="text-button" disabled={saving} onClick={cancelEditor}>‹ Back to equipment</button>
     <form className="panel" onSubmit={saveFilter}>
+      <div className="proposal-review" style={{marginTop:0}}><strong>{selected.name}</strong>{selected.model_number&&<p>Model: {selected.model_number}</p>}{selected.manufacturer_part_number&&<p>Manufacturer part number: {selected.manufacturer_part_number}</p>}{selected.serial_number&&<p>Reference serial: {selected.serial_number}</p>}</div>
       <button type="button" className="secondary" disabled={saving} onClick={()=>setScanMode('filter')}><ScanLine size={17}/> Scan filter barcode</button>
       {scanner}{status}
       <label className="payment-input-label">Filter name (required)<input required value={filterDraft.name||''} onChange={e=>updateFilter('name',e.target.value)} placeholder="Return air filter, water filter…"/></label>
@@ -3235,7 +3240,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
       {filterField('recommended_interval','Manufacturer interval / recommendation','e.g., as indicated or every 3 months')}
       <div className="form-grid"><label className="payment-input-label">Interval in days (optional)<input min="1" step="1" type="number" value={filterDraft.recommended_interval_days??''} onChange={e=>updateFilter('recommended_interval_days',e.target.value)} placeholder="Optional"/></label><label className="payment-input-label">Typical quantity<input min="1" step="1" type="number" required value={filterDraft.default_quantity} onChange={e=>updateFilter('default_quantity',e.target.value)}/></label></div>
       {filterField('instructions_url','Manufacturer instructions link','https://…','url')}
-      <p><a href={manualSearch(filterDraft.filter_manufacturer||selected.manufacturer,filterDraft.filter_part_number||selected.model_number,filterDraft.name)} target="_blank" rel="noopener noreferrer">Find filter instructions ↗</a></p>
+      <p><a href={manualSearch(filterDraft.filter_manufacturer||selected.manufacturer,filterDraft.filter_part_number||selected.model_number||selected.manufacturer_part_number,filterDraft.name)} target="_blank" rel="noopener noreferrer">Find filter instructions ↗</a></p>
       {filterField('product_url','Replacement product link','https://…','url')}
       <div className="proposal-review"><strong>Compatible inventory product</strong><p>Link a product without changing stock or charges.</p>
       {loadingInventory?<p>Loading inventory…</p>:<><label className="payment-input-label">Search inventory<input type="search" value={inventorySearch} onChange={e=>setInventorySearch(e.target.value)} placeholder="Name, barcode or description"/></label>
@@ -3250,9 +3255,11 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     return <><PageHeading eyebrow="EQUIPMENT CATALOG" title={selected.name} desc={[selected.manufacturer,selected.model_number,selected.equipment_type].filter(Boolean).join(' · ')}/>
       <button type="button" className="text-button" onClick={goBack} disabled={saving}>‹ All equipment</button>{status}
       <section className="panel"><div className="panel-title"><div><h3>Equipment information</h3>{!selected.active&&<p>Archived</p>}</div><button type="button" className="secondary" disabled={saving} onClick={()=>beginEquipment(selected)}>Edit</button></div>
+      {selected.manufacturer_part_number&&<p><strong>Manufacturer part number:</strong> {selected.manufacturer_part_number}</p>}
+      {selected.serial_number&&<p><strong>Reference serial number:</strong> {selected.serial_number}</p>}
       {selected.barcode&&<p><strong>Barcode:</strong> {selected.barcode}</p>}
       {catalogSafeUrl(selected.manufacturer_url)&&<p><a href={catalogSafeUrl(selected.manufacturer_url)} target="_blank" rel="noopener noreferrer">Manufacturer instructions ↗</a></p>}
-      <p><a href={manualSearch(selected.manufacturer,selected.model_number,selected.equipment_type)} target="_blank" rel="noopener noreferrer">Find manufacturer instructions ↗</a></p>
+      <p><a href={manualSearch(selected.manufacturer,selected.model_number||selected.manufacturer_part_number,selected.equipment_type)} target="_blank" rel="noopener noreferrer">Find manufacturer instructions ↗</a></p>
       {selected.notes&&<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{selected.notes}</p>}
       <button type="button" className="text-button" disabled={saving} onClick={()=>setActive(selected,'equipment_catalog')}>{selected.active?'Archive equipment':'Restore equipment'}</button></section>
       <div className="section-head"><div><h2>Compatible filters</h2><p>Reusable specifications for this appliance model.</p></div><button className="primary" type="button" disabled={saving||!selected.active} onClick={()=>beginFilter()}><Plus size={16}/> Add filter</button></div>
@@ -3270,13 +3277,13 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   }
   const q=normalize(search);
   const visible=equipment.filter(item=>(archived||item.active!==false)&&(
-    [item.name,item.equipment_type,item.manufacturer,item.model_number,item.barcode].map(normalize).join(' ').includes(q)||
+    [item.name,item.equipment_type,item.manufacturer,item.model_number,item.manufacturer_part_number,item.serial_number,item.barcode].map(normalize).join(' ').includes(q)||
     specs.some(f=>f.equipment_id===item.id&&[f.name,f.filter_part_number,f.filter_size,f.barcode].map(normalize).join(' ').includes(q))
   ));
   return <><PageHeading eyebrow="REUSABLE EQUIPMENT" title="Equipment catalog" desc="Search or scan appliance models and compatible filters."/>
     <div className="modal-actions" style={{justifyContent:'flex-start',flexWrap:'wrap'}}><button type="button" className="primary" onClick={()=>beginEquipment()}><Plus size={16}/> Add equipment</button><button type="button" className="secondary" onClick={()=>{resetMessages();setScanMode('list');}}><ScanLine size={17}/> Scan barcode</button></div>
     {scanner}{status}
-    <label className="payment-input-label">Search equipment<input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Model, manufacturer, filter or barcode"/></label>
+    <label className="payment-input-label">Search equipment<input type="search" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Model, serial, part number, filter or barcode"/></label>
     <label style={{display:'flex',alignItems:'center',gap:8,margin:'10px 0 16px'}}><input type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/> Show archived equipment</label>
     <div className="section-head"><h2>Equipment models</h2><span>{visible.length} found</span></div>
     {visible.length?<div className="payment-list">{visible.map(item=><button type="button" className="payment-row" key={item.id} onClick={()=>openEquipment(item)}><span className="payment-row-main"><strong>{item.name}{!item.active?' · Archived':''}</strong><small>{[item.manufacturer,item.model_number,item.equipment_type].filter(Boolean).join(' · ')} · {specs.filter(f=>f.equipment_id===item.id&&f.active).length} filters</small></span><span className="calendar-open">Details ›</span></button>)}</div>:<div className="empty"><Wrench size={24}/><strong>{q?'No matching equipment':'No equipment yet'}</strong><span>{q?'Try a different search or add a new model.':'Scan a barcode or add your first equipment model.'}</span></div>}
