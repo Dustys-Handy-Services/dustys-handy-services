@@ -36,6 +36,8 @@ function renderNotesWithLinks(notes) {
 function AuthGate() {
   const [session, setSession] = useState(null);
   const [checking, setChecking] = useState(true);
+  const [access, setAccess] = useState(null);
+  const userId = session?.user?.id || null;
 
   useEffect(() => {
     let mounted = true;
@@ -51,8 +53,31 @@ function AuthGate() {
     return () => { mounted = false; subscription.unsubscribe(); };
   }, []);
 
-  if (checking) return <div className="recovery-page"><div className="recovery-card">Loading your owner account…</div></div>;
+  useEffect(() => {
+    let active = true;
+    if (!userId) {
+      setAccess(null);
+      return;
+    }
+    setAccess({ userId, status: 'checking' });
+    supabase.rpc('is_owner').then(({ data, error }) => {
+      if (active) setAccess({ userId, status: error ? 'error' : data === true ? 'allowed' : 'denied' });
+    }).catch(() => {
+      if (active) setAccess({ userId, status: 'error' });
+    });
+    return () => { active = false; };
+  }, [userId]);
+
+  if (checking || (userId && (access?.userId !== userId || access.status === 'checking'))) {
+    return <div className="recovery-page"><div className="recovery-card">Checking your owner access…</div></div>;
+  }
   if (!session) return <OwnerLogin />;
+  if (access?.status !== 'allowed') return <div className="recovery-page"><div className="recovery-card">
+    <div className="recovery-brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div>
+    <h1>{access?.status === 'error' ? 'Could not verify access' : 'Owner access only'}</h1>
+    <p>{access?.status === 'error' ? 'Please refresh or sign in again to verify your owner account.' : 'This account does not have access to the business dashboard. You can still request a service.'}</p>
+    <div className="modal-actions"><a className="secondary" href="?book">Request a service</a><button className="primary" onClick={()=>supabase.auth.signOut()}>Sign out</button></div>
+  </div></div>;
   return <App onSignOut={() => supabase.auth.signOut()} />;
 }
 
