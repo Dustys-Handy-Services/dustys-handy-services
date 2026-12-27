@@ -1553,6 +1553,13 @@ function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, on
       <section className="panel details-panel"><h3>Customer contact</h3><p><b>Preferred contact</b><span>{(job.contactPreferences || []).join(', ') || 'Not specified'}</span></p><p><b>Name</b><span>{job.customer}</span></p><p><b>Phone</b><span>{job.phone || 'Not provided'}</span></p><p><b>Email</b><span>{job.email || 'Not provided'}</span></p><p><b>Job address</b><span>{job.address || 'Not provided'}</span></p><div className="details-contact-actions">{job.phone && <><a className="secondary" href={'tel:' + job.phone}><Phone size={15}/> Call</a><a className="secondary" href={'sms:' + job.phone}>Text</a></>}</div></section>
       <section className="panel details-panel"><h3>Business mileage</h3>
         <p><b>Recorded miles</b><strong>{Number(job.businessMiles || 0).toLocaleString('en-US', {maximumFractionDigits:2})} mi</strong></p>
+        {String(job.address || '').trim() ? <>
+          <div className="details-contact-actions" style={{flexWrap:'wrap',margin:'8px 0'}}>
+            <a className="secondary" style={{textDecoration:'none'}} href={'https://maps.apple.com/directions?destination='+encodeURIComponent(String(job.address || '').trim())+'&mode=driving'} target="_blank" rel="noopener noreferrer"><MapPin size={15}/> Apple Maps</a>
+            <a className="secondary" style={{textDecoration:'none'}} href={'https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(String(job.address || '').trim())+'&travelmode=driving'} target="_blank" rel="noopener noreferrer"><MapPin size={15}/> Google Maps</a>
+          </div>
+          <small className="payment-help">Check the driving distance in Maps. Choose Home or another starting point if needed, then enter the total trip miles below.</small>
+        </> : <small className="payment-help">Add a job address to look up driving directions.</small>}
         <label className="payment-input-label">Total round-trip business miles<input type="number" min="0" step="0.1" value={mileageInput} onFocus={event => { if (event.target.value === '0') setMileageInput(''); }} onChange={event => setMileageInput(event.target.value)} placeholder="Example: 24"/></label>
         <button className="primary payment-save" onClick={saveMileage} disabled={savingMileage}>{savingMileage ? 'Saving…' : 'Save mileage'}</button>
         <small className="payment-help">Enter the total miles driven for this job, including the trip there and back. You can update it later.</small>
