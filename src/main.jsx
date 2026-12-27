@@ -214,12 +214,16 @@ function App({ onSignOut }) {
 
   useEffect(() => {
     let active = true;
+    let loadVersion = 0;
+    let lastLoadStarted = 0;
     const loadBookings = async () => {
+      const version = ++loadVersion;
+      lastLoadStarted = Date.now();
       const [{ data, error }, { data: proposals }] = await Promise.all([
         supabase.from('bookings').select('*').order('created_at', { ascending: false }),
         supabase.from('booking_proposals').select('*').order('created_at', { ascending: false })
       ]);
-      if (!active) return;
+      if (!active || version !== loadVersion) return;
       if (error) {
         setNotice('We could not load bookings. Please refresh and try again.');
       } else {
@@ -241,12 +245,21 @@ function App({ onSignOut }) {
           }
           return job;
         }));
-        if (active) setJobs(mapped);
+        if (active && version === loadVersion) setJobs(mapped);
       }
-      setLoadingBookings(false);
+      if (active && version === loadVersion) setLoadingBookings(false);
+    };
+    const refreshOnReturn = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastLoadStarted > 1200) loadBookings();
     };
     loadBookings();
-    return () => { active = false; };
+    window.addEventListener('focus', refreshOnReturn);
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', refreshOnReturn);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+    };
   }, []);
 
   useEffect(() => {
@@ -1992,13 +2005,17 @@ function CustomerProposal() {
   const [comments, setComments] = useState('');
   const [requestMessage, setRequestMessage] = useState('');
   const endpoint = 'https://grxrmhfrlurrimhfaxwu.supabase.co/functions/v1/Booking-response';
-  const calendarData = proposal && proposal.duration !== 'quote' && Number(proposal.duration) > 0 ? (() => {
-    const start = new Date(proposal.date + 'T' + String(proposal.time || '').slice(0, 5) + ':00');
+  const [confirmingDetails, setConfirmingDetails] = useState(false);
+  const [confirmationIssue, setConfirmationIssue] = useState('');
+  const confirmedBooking = proposal?.status === 'accepted' ? proposal.confirmed_booking : null;
+  const confirmedStatus = String(confirmedBooking?.status || '').trim().toLowerCase();
+  const calendarData = confirmedStatus === 'approved' && confirmedBooking.duration !== 'quote' && Number(confirmedBooking.duration) > 0 ? (() => {
+    const start = new Date(confirmedBooking.date + 'T' + String(confirmedBooking.time || '').slice(0, 5) + ':00');
     if (Number.isNaN(start.getTime())) return null;
-    const end = new Date(start.getTime() + Number(proposal.duration) * 60 * 60 * 1000);
+    const end = new Date(start.getTime() + Number(confirmedBooking.duration) * 60 * 60 * 1000);
     const calendarDate = value => value.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
-    const details = [proposal.notes].filter(Boolean).join('\n\n');
-    const title = proposal.service + " - Dusty's Handy Services";
+    const details = [confirmedBooking.notes].filter(Boolean).join('\n\n');
+    const title = confirmedBooking.service + " - Dusty's Handy Services";
     const params = new URLSearchParams({
       action: 'TEMPLATE',
       text: title,
@@ -2012,7 +2029,7 @@ function CustomerProposal() {
       'PRODID:-//Dustys Handy Services//Booking//EN',
       'CALSCALE:GREGORIAN',
       'BEGIN:VEVENT',
-      'UID:' + start.getTime() + '-' + encodeURIComponent(proposal.service || 'booking') + '@dustyshandyservices',
+      'UID:' + start.getTime() + '-' + encodeURIComponent(confirmedBooking.service || 'booking') + '@dustyshandyservices',
       'DTSTAMP:' + calendarDate(new Date()),
       'DTSTART:' + calendarDate(start),
       'DTEND:' + calendarDate(end),
@@ -2040,18 +2057,43 @@ function CustomerProposal() {
     window.setTimeout(() => URL.revokeObjectURL(url), 60000);
   };
 
+  const fetchProposal = async () => {
+    const response = await fetch(`${endpoint}?token=${encodeURIComponent(token)}`, {
+      cache: 'no-store',
+      headers: { apikey: import.meta.env.VITE_SUPABASE_ANON_KEY, Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}` }
+    });
+    const result = await response.json();
+    if (!response.ok || !result.proposal) throw new Error(result.error || 'This approval link is no longer available.');
+    return result.proposal;
+  };
+  const refreshConfirmation = async () => {
+    setConfirmingDetails(true);
+    setConfirmationIssue('');
+    try {
+      const updated = await fetchProposal();
+      setProposal(updated);
+      if (updated.status !== 'accepted' || !updated.confirmed_booking) throw new Error('Current appointment details could not be verified. Please refresh or contact Dusty before adding this appointment to your calendar.');
+    } catch (error) {
+      setConfirmationIssue(error.message || 'Current appointment details could not be verified.');
+    } finally { setConfirmingDetails(false); }
+  };
   useEffect(() => {
     let active = true;
-    fetch(`${endpoint}?token=${encodeURIComponent(token)}`, { headers: { apikey: import.meta.env.VITE_SUPABASE_ANON_KEY, Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}` } })
-      .then(async response => {
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || 'This approval link is no longer available.');
-        if (active) setProposal(result.proposal);
+    fetchProposal()
+      .then(updated => {
+        if (!active) return;
+        setProposal(updated);
+        if (updated.status === 'accepted') {
+          setAccepted(true);
+          setResponded(true);
+          setMessage('Your proposal was accepted.');
+          if (!updated.confirmed_booking) setConfirmationIssue('Current appointment details could not be verified. Please refresh or contact Dusty before adding this appointment to your calendar.');
+        }
       })
       .catch(error => { if (active) setMessage(error.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, []);
+  }, [token]);
 
   const respond = async (answer) => {
     if (answer === 'declined' && !reason) {
@@ -2089,7 +2131,8 @@ function CustomerProposal() {
       } else {
         setAccepted(answer === 'accepted');
         setResponded(true);
-        if (answer !== 'accepted') setProposal(null);
+        if (answer === 'accepted') await refreshConfirmation();
+        else setProposal(null);
       }
     } catch (error) {
       setMessage(error.message);
@@ -2101,18 +2144,21 @@ function CustomerProposal() {
   return <div className="customer-page">
     <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><span>BOOKING UPDATE</span></header>
     <main className="customer-content">
-      <div className="customer-hero"><div className="eyebrow">DUSTY'S HANDY SERVICES</div><h1>{proposal?.proposal_type==='reschedule'?'Review your appointment change.':'Review your updated booking.'}</h1><p>Please check the proposed details below and let us know if they work for you.</p></div>
-      {loading ? <div className="customer-success">Loading your booking update…</div> : responded ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>{message}</h2><p>{accepted ? 'Your revised booking is confirmed. Thank you for choosing Dusty\'s Handy Services!' : 'Dusty has been notified of your response. Thank you for getting back to us.'}</p>
-        {accepted && proposal && <div className="proposal-review">
-          <h3>Confirmed job details</h3>
-          <p><strong>Service:</strong> {proposal.service}</p>
-          <p><strong>Date:</strong> {new Date(`${proposal.date}T12:00:00`).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</p>
-          <p><strong>Time:</strong> {formatBookingTime(proposal.time)}</p>
-          <p><strong>Estimated duration:</strong> {proposal.duration === 'quote' ? 'Quote required' : `${proposal.duration} hours`}</p>
-          <p><strong>Agreed price:</strong> ${Number(proposal.price).toFixed(2)}</p>
-          {proposal.notes && <p><strong>Job details:</strong> {proposal.notes}</p>}
-          {calendarData ? <div className="modal-actions calendar-actions"><a className="primary" href={calendarData.google} target="_blank" rel="noreferrer">Add to Google Calendar</a><button className="primary" type="button" onClick={downloadAppleCalendar}>Add to Apple Calendar</button></div> : <p className="customer-disclaimer">Dusty will confirm the scheduling details for this quote-required job.</p>}
-          {proposal.proposal_type==='reschedule' && calendarData && <p className="customer-disclaimer"><strong>Already saved your original appointment to your calendar?</strong> Please remove the old calendar event before adding your new appointment.</p>}
+      <div className="customer-hero"><div className="eyebrow">DUSTY'S HANDY SERVICES</div><h1>{accepted?'Review your current appointment.':proposal?.proposal_type==='reschedule'?'Review your appointment change.':'Review your updated booking.'}</h1><p>{accepted?'Your latest booking details are shown below.':'Please check the proposed details below and let us know if they work for you.'}</p></div>
+      {loading ? <div className="customer-success">Loading your booking update…</div> : responded ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>{message}</h2><p>{accepted ? 'Thank you for choosing Dusty\'s Handy Services. Please refer to the current booking details below.' : 'Dusty has been notified of your response. Thank you for getting back to us.'}</p>
+        {accepted && confirmingDetails && <p role="status">Checking your current confirmed appointment…</p>}
+        {accepted && !confirmingDetails && confirmationIssue && <div className="proposal-review"><p role="alert">{confirmationIssue}</p><button className="secondary" onClick={refreshConfirmation}>Refresh appointment details</button></div>}
+        {accepted && !confirmingDetails && !confirmationIssue && confirmedBooking && <div className="proposal-review">
+          <h3>{confirmedStatus === 'approved'?'Current confirmed job details':'Current booking details'}</h3>
+          <p><strong>Service:</strong> {confirmedBooking.service}</p>
+          <p><strong>Status:</strong> {confirmedStatus === 'approved'?'Confirmed':confirmedBooking.status}</p>
+          <p><strong>Date:</strong> {confirmedBooking.date ? new Date(`${confirmedBooking.date}T12:00:00`).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'}):'Date TBD'}</p>
+          <p><strong>Time:</strong> {formatBookingTime(confirmedBooking.time)}</p>
+          <p><strong>Estimated duration:</strong> {confirmedBooking.duration === 'quote' ? 'Quote required' : `${confirmedBooking.duration} hours`}</p>
+          <p><strong>Agreed price:</strong> ${Number(confirmedBooking.price).toFixed(2)}</p>
+          {confirmedBooking.notes && <p><strong>Job details:</strong> {confirmedBooking.notes}</p>}
+          {calendarData ? <div className="modal-actions calendar-actions"><a className="primary" href={calendarData.google} target="_blank" rel="noreferrer">Add to Google Calendar</a><button className="primary" type="button" onClick={downloadAppleCalendar}>Add to Apple Calendar</button></div> : confirmedStatus === 'approved' && <p className="customer-disclaimer">Dusty will confirm any remaining scheduling details.</p>}
+          {calendarData && <p className="customer-disclaimer">If you previously saved this appointment at a different time, remove the old calendar event before adding your current appointment.</p>}
           <p className="customer-disclaimer">You can take a screenshot of these details for your records.</p>
         </div>}
       </div> : proposal ? <div className="customer-success">
