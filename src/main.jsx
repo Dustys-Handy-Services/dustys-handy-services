@@ -1772,30 +1772,31 @@ function BookingDetails({job, onBack, backLabel='Back to bookings', onRemoveWork
 
 const workCardRemovalReasons = [
   { value:'error', label:'Created in error' },
-  { value:'replacement', label:'New booking to be created' },
   { value:'test', label:'Test booking' },
   { value:'other', label:'Other' }
 ];
 
 function workCardRemovalLabel(reason) {
-  return workCardRemovalReasons.find(entry=>entry.value===reason)?.label || 'Reason not recorded';
+  // Replacement records retain their database reason code for the existing transaction.
+  return workCardRemovalReasons.find(entry=>entry.value===(reason==='replacement'?'error':reason))?.label || 'Reason not recorded';
 }
 
 function RemoveWorkCardModal({job,onClose,onConfirm}) {
   const [reason,setReason]=useState('');
+  const [createReplacement,setCreateReplacement]=useState(false);
   const [details,setDetails]=useState('');
   const [confirmed,setConfirmed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const requestInFlight=useRef(false);
-  const replacement=reason==='replacement';
+  const replacement=reason==='error'&&createReplacement;
   const valid=workCardRemovalReasons.some(entry=>entry.value===reason) && (reason!=='other'||details.trim().length>0) && confirmed;
   const submit=async event=>{
     event.preventDefault();
     if(requestInFlight.current||!valid)return;
     requestInFlight.current=true;setBusy(true);setError('');
     try {
-      await onConfirm(reason,details.trim());
+      await onConfirm(replacement?'replacement':reason,details.trim());
     } catch (err) {
       requestInFlight.current=false;setBusy(false);
       setError(err?.message||'Could not confirm the operation. Check your work cards and deletion history before retrying.');
@@ -1804,7 +1805,8 @@ function RemoveWorkCardModal({job,onClose,onConfirm}) {
   return <div className="modal-backdrop" onMouseDown={event=>{if(!busy&&event.target===event.currentTarget)onClose();}}>
     <form className="modal" role="dialog" aria-modal="true" aria-labelledby="remove-work-card-title" onSubmit={submit}>
       <div className="modal-head"><div><h2 id="remove-work-card-title">{replacement?'Replace work card':'Delete work card'}</h2><p style={{margin:'6px 0 0',fontSize:13}}>{job.customer} · {job.service}</p></div><button type="button" className="icon-button" aria-label="Close" disabled={busy} onClick={onClose}><X/></button></div>
-      <label>Reason (required)<select required value={reason} disabled={busy} onChange={event=>{setReason(event.target.value);setConfirmed(false);setError('');}}><option value="">Choose a reason</option>{workCardRemovalReasons.map(entry=><option key={entry.value} value={entry.value}>{entry.label}</option>)}</select></label>
+      <label>Reason (required)<select required value={reason} disabled={busy} onChange={event=>{setReason(event.target.value);setCreateReplacement(false);setConfirmed(false);setError('');}}><option value="">Choose a reason</option>{workCardRemovalReasons.map(entry=><option key={entry.value} value={entry.value}>{entry.label}</option>)}</select></label>
+      {reason==='error'&&<label style={{display:'flex',alignItems:'flex-start',gap:10,fontSize:13,lineHeight:1.4}}><input type="checkbox" checked={createReplacement} disabled={busy} onChange={event=>{setCreateReplacement(event.target.checked);setConfirmed(false);setError('');}} style={{width:20,height:20,flex:'0 0 20px',margin:0}}/><span>Create a replacement work card</span></label>}
       <label>{reason==='other'?'Explain your reason (required)':'Additional notes (optional)'}<textarea rows="3" maxLength={2000} required={reason==='other'} value={details} disabled={busy} onChange={event=>setDetails(event.target.value)} placeholder={reason==='other'?'Why is this work card being deleted?':'Add any useful details for your history.'}/></label>
       {reason&&<>
         <div style={{background:replacement?'#eef4ef':'#fff3ee',border:'1px solid '+(replacement?'#dce6dc':'#ecd4c9'),borderRadius:8,padding:12,marginBottom:14,fontSize:13,lineHeight:1.5}}>
