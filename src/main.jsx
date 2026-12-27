@@ -466,12 +466,18 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
     if (userError || !user) { setNotice('Please sign in again before saving inventory.'); return false; }
     const payload = { owner_id:user.id, name:String(item.name || '').trim(), description:String(item.description || '').trim() || null, purchase_cost:Number(item.purchase_cost || 0), selling_price:Number(item.selling_price || 0), quantity_on_hand:Number(item.quantity_on_hand || 0), reorder_level:Number(item.reorder_level || 0), barcode:String(item.barcode || '').trim() || null, updated_at:new Date().toISOString() };
     if (!payload.name || [payload.purchase_cost,payload.selling_price,payload.quantity_on_hand,payload.reorder_level].some(value => !Number.isFinite(value) || value < 0)) { setNotice('Enter an item name and valid non-negative amounts.'); return false; }
-    for(const key of ['supplier_unit_cost','supplier_shipping_per_unit']){
+    for(const key of ['supplier_unit_cost','supplier_shipping_per_unit','supplier_markup_percent']){
       if(Object.prototype.hasOwnProperty.call(item,key)){
         const value=item[key];
         if(value!==null&&(!Number.isFinite(Number(value))||Number(value)<0)){setNotice('Enter valid supplier pricing.');return false;}
         payload[key]=value===null?null:Number(value);
       }
+    }
+    if(Object.prototype.hasOwnProperty.call(item,'supplier_auto_price'))payload.supplier_auto_price=item.supplier_auto_price!==false;
+    else if(item.id){
+      const previous=inventoryItems.find(entry=>entry.id===item.id);
+      // A direct manual change from the standard Inventory editor also opts out of auto pricing.
+      if(previous&&Object.prototype.hasOwnProperty.call(previous,'supplier_auto_price')&&Number(previous.selling_price||0)!==payload.selling_price)payload.supplier_auto_price=false;
     }
     const query = item.id ? supabase.from('inventory_items').update(payload).eq('id',item.id).select().single() : supabase.from('inventory_items').insert(payload).select().single();
     const { data, error } = await query;
@@ -483,8 +489,8 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
   async function updateInventoryPricing(id,pricing) {
     const {data:{user}}=await supabase.auth.getUser();
     if(!user)return false;
-    const payload={selling_price:pricing.selling_price,supplier_unit_cost:pricing.supplier_unit_cost,supplier_shipping_per_unit:pricing.supplier_shipping_per_unit,updated_at:new Date().toISOString()};
-    if(Object.values(pricing).some(v=>v!==null&&(!Number.isFinite(Number(v))||Number(v)<0)))return false;
+    const payload={selling_price:pricing.selling_price,supplier_unit_cost:pricing.supplier_unit_cost,supplier_shipping_per_unit:pricing.supplier_shipping_per_unit,supplier_markup_percent:pricing.supplier_markup_percent,supplier_auto_price:pricing.supplier_auto_price,updated_at:new Date().toISOString()};
+    if([pricing.selling_price,pricing.supplier_unit_cost,pricing.supplier_shipping_per_unit,pricing.supplier_markup_percent].some(v=>v!==null&&(!Number.isFinite(Number(v))||Number(v)<0))||typeof pricing.supplier_auto_price!=='boolean')return false;
     // Supplier estimates and selling price are not stock purchases and must not overwrite weighted inventory cost.
     const {data,error}=await supabase.from('inventory_items').update(payload).eq('id',id).eq('owner_id',user.id).eq('active',true).select().single();
     if(error||!data)return false;
@@ -1033,7 +1039,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
         {page === 'Equipment Catalog' && <EquipmentCatalogPage inventoryItems={inventoryItems} loadingInventory={loadingInventory} onSaveInventory={saveInventoryItem} onUpdateInventoryPricing={updateInventoryPricing}/>}
-        {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} purchases={inventoryPurchases} loadingPurchases={loadingInventoryPurchases} adjustments={inventoryAdjustments} loadingAdjustments={loadingInventoryAdjustments} materials={bookingMaterials} loadingMaterials={loadingMaterials} jobs={jobs} onSave={saveInventoryItem} onRecordPurchase={recordInventoryPurchase} onRecordAdjustment={recordInventoryAdjustment}/>}
+        {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} purchases={inventoryPurchases} loadingPurchases={loadingInventoryPurchases} adjustments={inventoryAdjustments} loadingAdjustments={loadingInventoryAdjustments} materials={bookingMaterials} loadingMaterials={loadingMaterials} jobs={jobs} onSave={saveInventoryItem} onUpdateInventoryPricing={updateInventoryPricing} onRecordPurchase={recordInventoryPurchase} onRecordAdjustment={recordInventoryAdjustment}/>}
          {page === 'Tips' && <TipsPage tips={tips} jobs={jobs} loading={loadingTips} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services items={serviceItems} loading={loadingServices} onSave={saveService} onToggle={toggleService} onDelete={deleteService}/ >}
         {page === 'Settings' && <SettingsPage/>}
@@ -3063,6 +3069,51 @@ async function lookupEquipmentUPC(code){
   return null;
 }
 
+const blankSupplierPricing={supplier_unit_cost:'',supplier_shipping_per_unit:'',selling_price:'',markup:'20',auto_price:true,dirty:false};
+const supplierPricingFrom=item=>item?{supplier_unit_cost:item.supplier_unit_cost==null?'':String(item.supplier_unit_cost),supplier_shipping_per_unit:item.supplier_shipping_per_unit==null?'':String(item.supplier_shipping_per_unit),selling_price:String(item.selling_price??0),markup:String(item.supplier_markup_percent??20),auto_price:item.supplier_auto_price!==false,dirty:false}:({...blankSupplierPricing});
+const roundSupplierMoney=value=>Math.round((value+Number.EPSILON)*100)/100;
+function supplierPricingInfo(pricing){
+  const valid=pricing.markup!==''&&(pricing.auto_price||pricing.selling_price!=='')&&[pricing.supplier_unit_cost,pricing.supplier_shipping_per_unit,pricing.selling_price,pricing.markup].every(v=>v===''||(Number.isFinite(Number(v))&&Number(v)>=0));
+  const hasCost=pricing.supplier_unit_cost!==''||pricing.supplier_shipping_per_unit!=='';
+  const landed=roundSupplierMoney(Number(pricing.supplier_unit_cost||0)+Number(pricing.supplier_shipping_per_unit||0));
+  const suggested=Math.ceil(roundSupplierMoney(landed*(1+Number(pricing.markup||0)/100)));
+  const price=pricing.selling_price===''?(hasCost&&pricing.auto_price?suggested:0):Number(pricing.selling_price);
+  return {valid,hasCost,landed,suggested,price};
+}
+function changeSupplierPricing(current,key,value){
+  const next={...current,[key]:value,dirty:true};
+  if(key==='selling_price')next.auto_price=false;
+  if(next.auto_price&&['supplier_unit_cost','supplier_shipping_per_unit','markup','auto_price'].includes(key)){
+    const info=supplierPricingInfo(next);
+    if(info.valid&&info.hasCost)next.selling_price=String(info.suggested);
+  }
+  return next;
+}
+function supplierPricingPayload(pricing){
+  const amount=value=>value===''?null:Number(value);
+  return {supplier_unit_cost:amount(pricing.supplier_unit_cost),supplier_shipping_per_unit:amount(pricing.supplier_shipping_per_unit),selling_price:roundSupplierMoney(supplierPricingInfo(pricing).price),supplier_markup_percent:Number(pricing.markup),supplier_auto_price:pricing.auto_price};
+}
+function SupplierPricingFields({item,pricing,onChange,disabled=false}){
+  const {valid,hasCost,landed,suggested,price}=supplierPricingInfo(pricing);
+  return <div style={{marginTop:12}}>
+    <strong>Product pricing (per unit)</strong>
+    {item&&<p className="payment-help">Current inventory cost: ${Number(item.purchase_cost||0).toFixed(2)} · Current customer price: ${Number(item.selling_price||0).toFixed(2)}. Supplier estimates do not change actual inventory cost or stock.</p>}
+    <div className="form-grid">
+      <label className="payment-input-label">Supplier price ($)<input type="number" min="0" step="0.01" inputMode="decimal" value={pricing.supplier_unit_cost} onChange={e=>onChange('supplier_unit_cost',e.target.value)} placeholder="12.95" disabled={disabled}/></label>
+      <label className="payment-input-label">Shipping, tax & fees per unit ($)<input type="number" min="0" step="0.01" inputMode="decimal" value={pricing.supplier_shipping_per_unit} onChange={e=>onChange('supplier_shipping_per_unit',e.target.value)} placeholder="5.95" disabled={disabled}/></label>
+    </div>
+    {hasCost&&valid&&<p><strong>Estimated landed cost: ${landed.toFixed(2)}</strong></p>}
+    <label className="payment-input-label">Markup (%)<input type="number" inputMode="decimal" min="0" step="0.01" value={pricing.markup} onChange={e=>onChange('markup',e.target.value)} disabled={disabled}/></label>
+    <label style={{display:'flex',alignItems:'center',gap:8}}><input type="checkbox" style={{width:'auto'}} checked={pricing.auto_price} onChange={e=>onChange('auto_price',e.target.checked)} disabled={disabled}/> Automatically recalculate customer price</label>
+    {hasCost&&valid&&<p className="payment-help">Suggested price: ${suggested.toFixed(2)} (landed cost plus markup, rounded up to the next whole dollar).</p>}
+    {hasCost&&valid&&!pricing.auto_price&&<button type="button" className="secondary" disabled={disabled} onClick={()=>onChange('auto_price',true)}>Use suggested price: ${suggested.toFixed(2)}</button>}
+    <label className="payment-input-label">Customer price ($)<input type="number" inputMode="decimal" min="0" step="0.01" value={pricing.selling_price} onChange={e=>onChange('selling_price',e.target.value)} placeholder={hasCost&&valid?suggested.toFixed(2):'0.00'} disabled={disabled}/></label>
+    <p className="payment-help">{pricing.auto_price?'Changing cost or markup recalculates this price. Enter a custom price to switch to manual pricing.':'Manual pricing: supplier cost changes will not change your customer price until you turn automatic pricing back on.'}</p>
+    {hasCost&&valid&&<p className="payment-help">Estimated gross profit per unit: ${(price-landed).toFixed(2)}. Actual cost is recorded when stock is purchased.</p>}
+    <p className="payment-help">Changes apply to future quotes and material additions only. No stock, purchase, payment or existing customer charge is changed.</p>
+  </div>;
+}
+
 function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventory,onUpdateInventoryPricing}){
   const blankEquipment={name:'',equipment_type:'',manufacturer:'',model_number:'',serial_number:'',manufacturer_part_number:'',barcode:'',manufacturer_url:'',notes:''};
   const blankFilter={name:'',filter_manufacturer:'',filter_part_number:'',filter_size:'',filter_rating:'',barcode:'',maintenance_action:'inspect',recommended_interval:'',recommended_interval_days:'',default_quantity:'1',instructions_url:'',product_url:'',inventory_item_id:'',notes:''};
@@ -3075,7 +3126,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   const [draft,setDraft]=useState(null);
   const [filterDraft,setFilterDraft]=useState(null);
   const [recommended,setRecommended]=useState({...blankFilter,maintenance_action:'replace',create_inventory:true});
-  const blankPricing={supplier_unit_cost:'',supplier_shipping_per_unit:'',selling_price:'',markup:'20',dirty:false};
+  const blankPricing=blankSupplierPricing;
   const [pricing,setPricing]=useState(blankPricing);
   const [createFilterInventory,setCreateFilterInventory]=useState(false);
   const [inventorySearch,setInventorySearch]=useState('');
@@ -3122,7 +3173,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     setRecommended({...blankFilter,maintenance_action:'replace',create_inventory:true});setInventorySearch('');setPricing(blankPricing);setActiveSuggestion('');setSelectedFilterHint('');
     setDraft(item?{...blankEquipment,...item}:({...blankEquipment,barcode}));
   };
-  const pricingFrom=item=>item?{supplier_unit_cost:item.supplier_unit_cost==null?'':String(item.supplier_unit_cost),supplier_shipping_per_unit:item.supplier_shipping_per_unit==null?'':String(item.supplier_shipping_per_unit),selling_price:String(item.selling_price??0),markup:'20',dirty:false}:({...blankPricing});
+  const pricingFrom=supplierPricingFrom;
   const beginFilter=(item=null)=>{
     setScanMode('');resetMessages();setInventorySearch('');setActiveSuggestion('');setSelectedFilterHint('');setCreateFilterInventory(false);setPricing(pricingFrom(inventoryItems.find(i=>i.id===item?.inventory_item_id)));
     setFilterDraft(item?{...blankFilter,...item,default_quantity:String(item.default_quantity||1),recommended_interval_days:item.recommended_interval_days==null?'':String(item.recommended_interval_days),inventory_item_id:item.inventory_item_id||''}:({...blankFilter}));
@@ -3248,16 +3299,10 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
       setNotice('Product listing found. Confirm the manufacturer, model and part number from the equipment label before saving.');
     }else setNotice('Barcode captured. No verified product listing found; enter the equipment details manually.');
   };
-  const moneyValue=value=>value===''?null:Number(value);
-  const roundMoney=value=>Math.round((value+Number.EPSILON)*100)/100;
-  const validPricing=[pricing.supplier_unit_cost,pricing.supplier_shipping_per_unit,pricing.selling_price,pricing.markup].every(v=>v===''||(Number.isFinite(Number(v))&&Number(v)>=0));
-  const hasCost=pricing.supplier_unit_cost!==''||pricing.supplier_shipping_per_unit!=='';
-  const landedCost=roundMoney(Number(pricing.supplier_unit_cost||0)+Number(pricing.supplier_shipping_per_unit||0));
-  const suggestedPrice=Math.ceil(roundMoney(landedCost*(1+Number(pricing.markup||0)/100)));
-  const enteredPrice=pricing.selling_price===''?(hasCost?suggestedPrice:0):Number(pricing.selling_price);
-  const pricingPayload=()=>({supplier_unit_cost:moneyValue(pricing.supplier_unit_cost),supplier_shipping_per_unit:moneyValue(pricing.supplier_shipping_per_unit),selling_price:roundMoney(enteredPrice)});
+  const {valid:validPricing,landed:landedCost}=supplierPricingInfo(pricing);
+  const pricingPayload=()=>supplierPricingPayload(pricing);
   const newInventoryPrice=()=>pricing.dirty?{purchase_cost:landedCost,...pricingPayload()}:{purchase_cost:0,selling_price:0};
-  const updatePriceField=(key,value)=>setPricing(current=>({...current,[key]:value,dirty:key==='markup'?current.dirty:true}));
+  const updatePriceField=(key,value)=>setPricing(current=>changeSupplierPricing(current,key,value));
   const saveLinkedPrice=async(id)=>{
     if(!pricing.dirty)return;
     const updated=await onUpdateInventoryPricing(id,pricingPayload());
@@ -3413,20 +3458,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   };
   const field=(value,key,label,placeholder='',type='text')=>searchField('equipment',key,label,value,updateEquipment,placeholder,type);
   const filterField=(key,label,placeholder='',type='text',required=false)=>searchField('filter',key,label,filterDraft[key],updateFilter,placeholder,type,required);
-  const pricingFields=item=><div style={{marginTop:12}}>
-    <strong>Product pricing (per filter)</strong>
-    {item&&<p className="payment-help">Current inventory cost: ${Number(item.purchase_cost||0).toFixed(2)} · Current selling price: ${Number(item.selling_price||0).toFixed(2)}. Changes here save supplier estimates and selling price only, not stock or actual purchase cost.</p>}
-    <div className="form-grid">
-      <label className="payment-input-label">Supplier price ($)<input type="number" min="0" step="0.01" inputMode="decimal" value={pricing.supplier_unit_cost} onChange={e=>updatePriceField('supplier_unit_cost',e.target.value)} placeholder="12.95" disabled={saving}/></label>
-      <label className="payment-input-label">Shipping, tax & fees per unit ($)<input type="number" min="0" step="0.01" inputMode="decimal" value={pricing.supplier_shipping_per_unit} onChange={e=>updatePriceField('supplier_shipping_per_unit',e.target.value)} placeholder="5.95" disabled={saving}/></label>
-    </div>
-    {hasCost&&validPricing&&<p><strong>Estimated landed cost: ${landedCost.toFixed(2)}</strong></p>}
-    <label className="payment-input-label">Suggested markup (%)<input type="number" inputMode="decimal" min="0" step="0.1" value={pricing.markup} onChange={e=>updatePriceField('markup',e.target.value)} disabled={saving}/></label>
-    {hasCost&&validPricing&&<><p className="payment-help">Suggested price uses the markup on your landed cost and rounds up to the next whole dollar.</p><button type="button" className="secondary" disabled={saving} onClick={()=>updatePriceField('selling_price',String(suggestedPrice))}>Use suggested price: ${suggestedPrice.toFixed(2)}</button></>}
-    <label className="payment-input-label">Customer selling price ($)<input type="number" inputMode="decimal" min="0" step="0.01" value={pricing.selling_price} onChange={e=>updatePriceField('selling_price',e.target.value)} placeholder={hasCost&&validPricing?suggestedPrice.toFixed(2):'0.00'} disabled={saving}/></label>
-    {hasCost&&validPricing&&<p className="payment-help">Estimated gross profit per unit: ${(enteredPrice-landedCost).toFixed(2)}. {pricing.selling_price===''?'Suggested price is used if you leave selling price blank. ':''}Actual cost is recorded when stock is purchased.</p>}
-    <p className="payment-help">Prices are saved for future quotes; no stock, payment or purchase is recorded.</p>
-  </div>;
+  const pricingFields=item=><SupplierPricingFields item={item} pricing={pricing} onChange={updatePriceField} disabled={saving}/>;
   const recommendedField=(key,label,placeholder='',type='text')=>searchField('recommended',key,label,recommended[key],updateRecommended,placeholder,type);
   if(loading||loadError)return <><PageHeading eyebrow="REUSABLE EQUIPMENT" title="Equipment catalog" desc="Keep appliance models and compatible filters in one place."/>
     {loading?<div className="empty">Loading equipment catalog…</div>:<div className="panel"><p role="alert">{loadError}</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Retry</button></div>}</>;
@@ -3537,7 +3569,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   </>;
 }
 
-function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchases = false, onRecordPurchase, adjustments = [], loadingAdjustments = false, onRecordAdjustment, materials = [], loadingMaterials = false, jobs = [] }) {
+function InventoryPage({ items, loading, onSave, onUpdateInventoryPricing, purchases = [], loadingPurchases = false, onRecordPurchase, adjustments = [], loadingAdjustments = false, onRecordAdjustment, materials = [], loadingMaterials = false, jobs = [] }) {
   const blank={name:'',description:'',purchase_cost:'',selling_price:'',quantity_on_hand:'',reorder_level:'',barcode:''};
   const [form,setForm]=useState(blank);
   const [saving,setSaving]=useState(false);
@@ -3681,6 +3713,21 @@ function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchase
   const [activeSection,setActiveSection]=useState('products');
   const [selectedProduct,setSelectedProduct]=useState(null);
   const [showProductForm,setShowProductForm]=useState(false);
+  const [supplierEdit,setSupplierEdit]=useState(null);
+  const [supplierSaving,setSupplierSaving]=useState(false);
+  const [supplierError,setSupplierError]=useState('');
+  useEffect(()=>{setSupplierEdit(null);setSupplierError('');},[selectedProduct?.id]);
+  const saveSupplierPricing=async e=>{
+    e.preventDefault();if(!selectedProduct||!supplierEdit||supplierSaving)return;
+    if(!supplierPricingInfo(supplierEdit).valid){setSupplierError('Enter valid non-negative prices and markup.');return;}
+    setSupplierSaving(true);setSupplierError('');
+    try{
+      const saved=await onUpdateInventoryPricing(selectedProduct.id,supplierPricingPayload(supplierEdit));
+      if(!saved)throw new Error('Could not save pricing. Check that the pricing database update has been run.');
+      setSelectedProduct(saved);setSupplierEdit(null);
+    }catch(error){setSupplierError(error.message||'Could not save pricing.');}
+    finally{setSupplierSaving(false);}
+  };
   const activity=[
     ...purchases.map(entry=>({id:'purchase-'+entry.id,date:entry.created_at||entry.purchase_date,type:'Purchase',item:entry.item_name,detail:(Number(entry.quantity)||0)+' added · '+(entry.vendor||'Vendor not entered'),amount:money(entry.total_cost)})),
     ...adjustments.map(entry=>({id:'adjustment-'+entry.id,date:entry.created_at,type:'Adjustment',item:entry.item_name,detail:(entry.adjustment_type==='add'?'+':'−')+Number(entry.quantity||0)+' · '+String(entry.reason||'other').replaceAll('_',' ')+(entry.notes?' · '+entry.notes:''),amount:''})),
@@ -3707,7 +3754,7 @@ function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchase
         <div className="payment-summary-card"><span>Purchase cost</span><strong>{money(selectedProduct.purchase_cost)}</strong><small>Average cost per unit</small></div>
         <div className="payment-summary-card"><span>Customer price</span><strong>{money(selectedProduct.selling_price)}</strong><small>Margin {money(Number(selectedProduct.selling_price||0)-Number(selectedProduct.purchase_cost||0))} per unit</small></div>
       </div>
-      {(selectedProduct.supplier_unit_cost!=null||selectedProduct.supplier_shipping_per_unit!=null)&&<div className="panel" style={{marginTop:12}}><strong>Estimated supplier pricing</strong><p>Product: {money(selectedProduct.supplier_unit_cost||0)} · Shipping, tax & fees: {money(selectedProduct.supplier_shipping_per_unit||0)}</p><p><strong>Estimated landed cost: {money(Number(selectedProduct.supplier_unit_cost||0)+Number(selectedProduct.supplier_shipping_per_unit||0))}</strong> per unit</p></div>}
+      {supplierEdit?<form className="panel" onSubmit={saveSupplierPricing}><SupplierPricingFields item={selectedProduct} pricing={supplierEdit} onChange={(key,value)=>setSupplierEdit(current=>changeSupplierPricing(current,key,value))} disabled={supplierSaving}/>{supplierError&&<p role="alert" className="form-error">{supplierError}</p>}<div className="modal-actions"><button type="button" className="secondary" disabled={supplierSaving} onClick={()=>{setSupplierEdit(null);setSupplierError('');}}>Cancel</button><button type="submit" className="primary" disabled={supplierSaving}>{supplierSaving?'Saving…':'Save pricing'}</button></div></form>:<div className="panel" style={{marginTop:12}}><strong>Estimated supplier pricing</strong>{(selectedProduct.supplier_unit_cost!=null||selectedProduct.supplier_shipping_per_unit!=null)&&<><p>Product: ${money(selectedProduct.supplier_unit_cost||0)} · Shipping, tax & fees: ${money(selectedProduct.supplier_shipping_per_unit||0)}</p><p><strong>Estimated landed cost: ${money(Number(selectedProduct.supplier_unit_cost||0)+Number(selectedProduct.supplier_shipping_per_unit||0))}</strong> per unit</p></>}<p className="payment-help">{selectedProduct.supplier_auto_price===false?'Manual pricing':('Automatic pricing · '+Number(selectedProduct.supplier_markup_percent??20)+'% markup')}</p><button type="button" className="secondary" onClick={()=>{setSupplierEdit(supplierPricingFrom(selectedProduct));setSupplierError('');}}>Edit supplier pricing</button></div>}
       {selectedProduct.barcode&&<p className="inventory-barcode">Barcode: {selectedProduct.barcode}</p>}
       <div className="section-head"><div><h2>Product history</h2><p>Purchases, job usage, and stock adjustments for this product.</p></div></div>
       {(()=>{
