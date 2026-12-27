@@ -2468,6 +2468,7 @@ function CustomerAccount(){
       <div className="customer-form">
         <div className="customer-form-heading"><div style={{minWidth:0}}><h2>{data?.customers?.[0]?.name?'Welcome, '+data.customers[0].name:'Your account'}</h2><p style={{overflowWrap:'anywhere'}}>{session.user.email}</p></div><button className="secondary" type="button" disabled={signingOut} onClick={signOut}>{signingOut?'Signing out…':'Sign out'}</button></div>
         {signOutError&&<p role="alert" className="recovery-error">{signOutError}</p>}
+        {current?.status!=='owner'&&<a href="?book" className="primary customer-submit" style={{textDecoration:'none',marginTop:0,marginBottom:16}}>Request a service <ChevronRight size={17}/></a>}
         {current?.status==='owner'?<><p>You are signed in as the business owner. Use your dashboard to manage bookings, or sign out to switch accounts.</p><a className="primary" href={window.location.pathname} style={{textDecoration:'none'}}>Owner dashboard</a></>:
         current?.status==='error'?<><p role="alert">We couldn't load your account right now. Please try again.</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Try again</button></>:
         data&&!data.customers.length?<div className="proposal-review"><strong>Your account is not linked yet</strong><p>Ask Dusty to connect your account to your customer record. You can still request a service without waiting.</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Check again</button></div>:
@@ -2478,7 +2479,6 @@ function CustomerAccount(){
           <div className="section-head"><h2>Booking history</h2></div>
           {pastBookings.length?pastBookings.map(b=><CustomerPortalBooking key={b.id} booking={b} onOpen={()=>openBooking(b)}/>):<p>No past bookings yet.</p>}
           </>}</div></>:null}
-        {current?.status!=='owner'&&<a href="?book" className="primary customer-submit" style={{textDecoration:'none',marginTop:14}}>Request a service <ChevronRight size={17}/></a>}
       </div>}
       <footer className="customer-footer">Dusty's Handy Services · Festus, Missouri and surrounding areas</footer>
     </main>
