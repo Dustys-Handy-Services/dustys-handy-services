@@ -3050,6 +3050,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   const [selectedId,setSelectedId]=useState(null);
   const [draft,setDraft]=useState(null);
   const [filterDraft,setFilterDraft]=useState(null);
+  const [recommended,setRecommended]=useState({...blankFilter,maintenance_action:'replace',create_inventory:true});
   const [inventorySearch,setInventorySearch]=useState('');
   const [scanMode,setScanMode]=useState('');
   const [loading,setLoading]=useState(true);
@@ -3079,6 +3080,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   const resetMessages=()=>{setError('');setNotice('');};
   const beginEquipment=(item=null,barcode='')=>{
     lookupVersion.current++;setLookup(false);setScanMode('');setFilterDraft(null);resetMessages();
+    setRecommended({...blankFilter,maintenance_action:'replace',create_inventory:true});setInventorySearch('');
     setDraft(item?{...blankEquipment,...item}:({...blankEquipment,barcode}));
   };
   const beginFilter=(item=null)=>{
@@ -3102,9 +3104,30 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     const item=inventoryItems.find(i=>i.id===id);
     setFilterDraft(current=>({...current,inventory_item_id:id,barcode:current.barcode||item?.barcode||'',name:current.name||item?.name||''}));
   };
+  const updateRecommended=(key,value)=>setRecommended(current=>({...current,[key]:value}));
+  const recommendedInventory=inventoryItems.find(i=>i.id===recommended.inventory_item_id);
+  const chooseRecommendedInventory=id=>{
+    const item=inventoryItems.find(i=>i.id===id);
+    setRecommended(current=>({...current,inventory_item_id:id,name:current.name||item?.name||'',barcode:item?.barcode||current.barcode||''}));
+  };
+  const hasRecommended=!![recommended.name,recommended.filter_manufacturer,recommended.filter_part_number,recommended.filter_size,recommended.barcode,recommended.inventory_item_id,recommended.recommended_interval,recommended.instructions_url,recommended.product_url].some(v=>String(v||'').trim());
   const scanResult=async code=>{
     const mode=scanMode;setScanMode('');resetMessages();
     if(!code){setError('No barcode was read. Please try again.');return;}
+    if(mode==='recommended'){
+      const product=inventoryItems.find(i=>i.active!==false&&String(i.barcode||'').trim()===code);
+      const known=specs.find(i=>i.active!==false&&String(i.barcode||'').trim()===code);
+      const knownInventory=inventoryItems.find(i=>i.id===known?.inventory_item_id&&i.active!==false);
+      setRecommended(current=>({...current,barcode:code,name:current.name||product?.name||known?.name||'',
+        filter_manufacturer:current.filter_manufacturer||known?.filter_manufacturer||'',
+        filter_part_number:current.filter_part_number||known?.filter_part_number||'',
+        filter_size:current.filter_size||known?.filter_size||'',
+        product_url:current.product_url||known?.product_url||'',
+        instructions_url:current.instructions_url||known?.instructions_url||'',
+        inventory_item_id:product?.id||knownInventory?.id||''}));
+      setNotice(product||knownInventory?'Matching inventory product linked. Confirm compatibility before saving.':known?'Known filter details filled in. Confirm compatibility before saving.':'Filter barcode captured. Enter its name or part number.');
+      return;
+    }
     if(mode==='filter'){
       const product=inventoryItems.find(i=>String(i.barcode||'').trim()===code);
       const known=specs.find(i=>String(i.barcode||'').trim()===code&&i.id!==filterDraft?.id);
@@ -3144,13 +3167,64 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     const url=catalogSafeUrl(draft.manufacturer_url);
     if(!type){setError('Enter an equipment type.');return;}
     if(draft.manufacturer_url&&!url){setError('Enter a complete manufacturer link beginning with https:// or http://.');return;}
+    const filterName=String(recommended.name||'').trim()||[recommended.filter_manufacturer,recommended.filter_part_number].filter(Boolean).join(' ').trim()||recommendedInventory?.name||'';
+    const filterCode=textOrNull(recommended.barcode);
+    const instructions=catalogSafeUrl(recommended.instructions_url),productUrl=catalogSafeUrl(recommended.product_url);
+    if(hasRecommended&&!filterName){setError('Enter the recommended filter name or part number.');return;}
+    if(hasRecommended&&((recommended.instructions_url&&!instructions)||(recommended.product_url&&!productUrl))){setError('Enter complete filter links beginning with https:// or http://.');return;}
+    if(hasRecommended&&recommendedInventory?.barcode&&filterCode&&String(recommendedInventory.barcode).trim()!==filterCode){setError('The filter barcode does not match the selected inventory product. Check the link or barcode.');return;}
+    if(hasRecommended&&loadingInventory&&(recommended.create_inventory||recommended.inventory_item_id)){setError('Inventory is still loading. Please try saving again in a moment.');return;}
     setSaving(true);resetMessages();
+    let equipmentSaved=false;
     try{
       const payload={name,equipment_type:type,manufacturer:textOrNull(draft.manufacturer),model_number:textOrNull(draft.model_number),serial_number:textOrNull(draft.serial_number),manufacturer_part_number:textOrNull(draft.manufacturer_part_number),barcode:textOrNull(draft.barcode),manufacturer_url:url||null,notes:textOrNull(draft.notes),updated_at:new Date().toISOString()};
       const query=draft.id?supabase.from('equipment_catalog').update(payload).eq('id',draft.id).select().single():supabase.from('equipment_catalog').insert(payload).select().single();
       const {data,error}=await query;if(error)throw error;
-      setEquipment(current=>sorted([...current.filter(i=>i.id!==data.id),data]));setSelectedId(data.id);setDraft(null);setNotice('Equipment saved.');
-    }catch(e){setError(e.code==='23505'?'This model or barcode is already in your catalog. Search for the existing record.':e.message||'Could not save equipment.');}
+      equipmentSaved=true;setEquipment(current=>sorted([...current.filter(i=>i.id!==data.id),data]));setSelectedId(data.id);
+      // Keep the saved equipment ID and any created inventory link on a partial failure, so retry cannot create another equipment record.
+      setDraft(current=>({...current,...data}));
+      let message='Equipment saved.';
+      if(hasRecommended){
+        const {data:existingSpecs,error:specError}=await supabase.from('equipment_filter_specs').select('*').eq('equipment_id',data.id);
+        if(specError)throw specError;
+        const matching=(existingSpecs||[]).find(f=>(filterCode&&normalize(f.barcode)===normalize(filterCode))||
+          (recommended.filter_part_number&&normalize(f.filter_part_number)===normalize(recommended.filter_part_number))||
+          (recommended.inventory_item_id&&f.inventory_item_id===recommended.inventory_item_id)||
+          (!filterCode&&!recommended.filter_part_number&&normalize(f.name)===normalize(filterName)));
+        if(matching){
+          setSpecs(current=>sorted([...current.filter(i=>i.id!==matching.id),matching]));
+          message='Equipment saved. This filter is already in the catalog; open its filter specification to edit it or change its inventory link.';
+        }else{
+          let inventoryId=recommended.inventory_item_id||null;
+          if(!inventoryId&&recommended.create_inventory){
+            // Reuse exact barcode matches before creating a new zero-stock item.
+            if(filterCode){
+              const existing=await supabase.from('inventory_items').select('*').eq('barcode',filterCode).limit(1).maybeSingle();
+              if(existing.error)throw existing.error;
+              if(existing.data){if(existing.data.active===false)throw new Error('This barcode belongs to an inactive inventory item. Restore it in Inventory or save the filter without an inventory link.');inventoryId=existing.data.id;}
+            }
+            // A previously cataloged identical filter part can also reuse the existing product.
+            if(!inventoryId&&recommended.filter_part_number&&recommended.filter_manufacturer){
+              const known=specs.find(f=>f.active!==false&&f.inventory_item_id&&normalize(f.filter_part_number)===normalize(recommended.filter_part_number)&&normalize(f.filter_manufacturer)===normalize(recommended.filter_manufacturer)&&(!filterCode||!f.barcode||normalize(f.barcode)===normalize(filterCode)));
+              const item=inventoryItems.find(i=>i.id===known?.inventory_item_id&&i.active!==false&&(!filterCode||!i.barcode||normalize(i.barcode)===normalize(filterCode)));
+              if(item)inventoryId=item.id;
+            }
+            if(!inventoryId){
+              const saved=await onSaveInventory({name:filterName,description:[recommended.filter_manufacturer,recommended.filter_part_number,recommended.filter_size].filter(Boolean).join(' · '),barcode:filterCode||'',purchase_cost:0,selling_price:0,quantity_on_hand:0,reorder_level:0});
+              if(!saved?.id)throw new Error('Could not create the inventory product.');
+              inventoryId=saved.id;
+            }
+            setRecommended(current=>({...current,inventory_item_id:inventoryId,create_inventory:false}));
+          }
+          const filterPayload={equipment_id:data.id,name:filterName,filter_manufacturer:textOrNull(recommended.filter_manufacturer),filter_part_number:textOrNull(recommended.filter_part_number),filter_size:textOrNull(recommended.filter_size),barcode:filterCode,maintenance_action:recommended.maintenance_action,recommended_interval:textOrNull(recommended.recommended_interval),default_quantity:1,instructions_url:instructions||null,product_url:productUrl||null,inventory_item_id:inventoryId};
+          const {data:savedFilter,error:filterError}=await supabase.from('equipment_filter_specs').insert(filterPayload).select().single();
+          if(filterError)throw filterError;
+          setSpecs(current=>sorted([...current.filter(i=>i.id!==savedFilter.id),savedFilter]));
+          message=inventoryId?'Equipment and recommended filter saved and linked to inventory.':'Equipment and recommended filter saved.';
+        }
+      }
+      setDraft(null);setNotice(message);
+    }catch(e){setError(equipmentSaved?'Equipment saved, but the recommended filter could not be saved. Your entries are still here; correct the issue and save again. '+(e.message||''):e.code==='23505'?'This model or barcode is already in your catalog. Search for the existing record.':e.message||'Could not save equipment.');}
     finally{setSaving(false);}
   };
   const saveFilter=async e=>{
@@ -3204,6 +3278,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   const manualSearch=(manufacturer,model,type)=>'https://www.google.com/search?q='+encodeURIComponent([manufacturer,model,type,'manufacturer manual and maintenance instructions'].filter(Boolean).join(' '));
   const field=(value,key,label,placeholder='',type='text')=><label className="payment-input-label" key={key}>{label}<input type={type} value={value??''} onChange={e=>updateEquipment(key,e.target.value)} placeholder={placeholder} maxLength={type==='url'?2048:300}/></label>;
   const filterField=(key,label,placeholder='',type='text')=><label className="payment-input-label" key={key}>{label}<input type={type} value={filterDraft[key]??''} onChange={e=>updateFilter(key,e.target.value)} placeholder={placeholder} maxLength={type==='url'?2048:300}/></label>;
+  const recommendedField=(key,label,placeholder='',type='text')=><label className="payment-input-label" key={key}>{label}<input type={type} value={recommended[key]??''} onChange={e=>updateRecommended(key,e.target.value)} placeholder={placeholder} maxLength={type==='url'?2048:300} disabled={saving}/></label>;
   if(loading||loadError)return <><PageHeading eyebrow="REUSABLE EQUIPMENT" title="Equipment catalog" desc="Keep appliance models and compatible filters in one place."/>
     {loading?<div className="empty">Loading equipment catalog…</div>:<div className="panel"><p role="alert">{loadError}</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Retry</button></div>}</>;
   if(draft)return <><PageHeading eyebrow="EQUIPMENT CATALOG" title={draft.id?'Edit equipment':'Add equipment'} desc="Save product information once and reuse it at future homes."/>
@@ -3223,7 +3298,24 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
       {field(draft.manufacturer_url,'manufacturer_url','Official manufacturer instructions link','https://…','url')}
       {(draft.manufacturer||draft.model_number||draft.manufacturer_part_number)&&<p><a href={manualSearch(draft.manufacturer,draft.model_number||draft.manufacturer_part_number,draft.equipment_type)} target="_blank" rel="noopener noreferrer">Find manufacturer instructions ↗</a></p>}
       <label className="payment-input-label">General equipment notes<textarea rows={3} value={draft.notes||''} onChange={e=>updateEquipment('notes',e.target.value)} placeholder="Reusable notes about this model, not customer information."/></label>
-      <div className="modal-actions" style={{flexWrap:'wrap'}}><button type="button" className="secondary" disabled={saving} onClick={cancelEditor}>Cancel</button><button className="primary" type="submit" disabled={saving||lookup||!!duplicate}>{saving?'Saving…':'Save equipment'}</button></div>
+      <section className="proposal-review">
+        <strong>Recommended filter (optional)</strong>
+        <p>Add the compatible filter now, or leave this blank to save equipment only.</p>
+        <button type="button" className="secondary" disabled={saving||lookup} onClick={()=>setScanMode('recommended')}><ScanLine size={17}/> Scan filter barcode</button>
+        {recommendedField('name','Filter name','Refrigerator water filter')}
+        {recommendedField('filter_manufacturer','Filter manufacturer','Brand')}
+        {recommendedField('filter_part_number','Filter model / part number','Manufacturer part number')}
+        {recommendedField('filter_size','Filter size / dimensions','If applicable')}
+        {recommendedField('barcode','Filter barcode','Scan or enter barcode')}
+        <label className="payment-input-label">Maintenance action<select value={recommended.maintenance_action} onChange={e=>updateRecommended('maintenance_action',e.target.value)} disabled={saving}>{Object.entries(actionLabels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
+        {recommendedField('recommended_interval','Manufacturer recommendation','e.g., every 6 months or as indicated')}
+        {recommendedField('instructions_url','Filter instructions link','https://…','url')}
+        {recommendedField('product_url','Replacement product link','https://…','url')}
+        <label className="payment-input-label">Search inventory<input type="search" value={inventorySearch} onChange={e=>setInventorySearch(e.target.value)} placeholder="Name, part number or barcode" disabled={saving||loadingInventory}/></label>
+        <label className="payment-input-label">Link existing inventory product<select disabled={saving||loadingInventory} value={recommended.inventory_item_id||''} onChange={e=>chooseRecommendedInventory(e.target.value)}><option value="">No existing product selected</option>{inventoryItems.filter(i=>i.id===recommended.inventory_item_id||(i.active!==false&&[i.name,i.description,i.barcode].map(normalize).join(' ').includes(normalize(inventorySearch)))).map(i=><option key={i.id} value={i.id}>{i.name} · {i.quantity_on_hand} in stock</option>)}</select></label>
+        {recommended.inventory_item_id?<p>Linked to {recommendedInventory?.name||'existing inventory product'}. Stock and pricing stay unchanged.</p>:<><label style={{display:'flex',alignItems:'center',gap:8}}><input type="checkbox" checked={recommended.create_inventory} onChange={e=>updateRecommended('create_inventory',e.target.checked)} disabled={saving} style={{width:'auto'}}/> Add to inventory when saving</label><p className="payment-help">New products start at zero stock, cost and selling price. No purchase or charge is recorded. Set pricing and record stock before using the product on a work card.</p></>}
+      </section>
+      <div className="modal-actions" style={{flexWrap:'wrap'}}><button type="button" className="secondary" disabled={saving} onClick={cancelEditor}>Cancel</button><button className="primary" type="submit" disabled={saving||lookup||!!duplicate}>{saving?'Saving…':hasRecommended?'Save equipment & filter':'Save equipment'}</button></div>
     </form></>;
   if(selected&&filterDraft)return <><PageHeading eyebrow="EQUIPMENT CATALOG" title={filterDraft.id?'Edit filter specification':'Add filter specification'} desc={selected.name}/>
     <button type="button" className="text-button" disabled={saving} onClick={cancelEditor}>‹ Back to equipment</button>
