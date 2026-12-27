@@ -80,7 +80,7 @@ function AuthGate() {
     <p>{access?.status === 'error' ? 'Please refresh or sign in again to verify your owner account.' : 'This account does not have access to the business dashboard. You can still request a service.'}</p>
     <div className="modal-actions"><a className="secondary" href="?book">Request a service</a><button className="primary" onClick={()=>supabase.auth.signOut()}>Sign out</button></div>
   </div></div>;
-  return <App key={workCardResult?.deleted_booking_id || userId} workCardResult={workCardResult} onWorkCardRemoved={setWorkCardResult} onSignOut={() => supabase.auth.signOut()} />;
+  return <App key={userId+':'+(workCardResult?.sequence||0)} workCardResult={workCardResult} onWorkCardRemoved={result=>setWorkCardResult(current=>({...result,sequence:(current?.sequence||0)+1}))} onSignOut={() => supabase.auth.signOut()} />;
 }
 
 function OwnerLogin() {
@@ -156,6 +156,8 @@ function mapDatabaseBooking(row) {
   return {
     id: row.id,
     businessCustomerId: row.business_customer_id,
+    archivedAt: row.archived_at || null,
+    archiveHistoryId: row.archive_history_id || null,
     customer: row.customer,
     phone: row.phone,
     email: row.email,
@@ -198,7 +200,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
   const [approvalJob,setApprovalJob]=useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [businessMenuOpen, setBusinessMenuOpen] = useState(false);
-  const mutationNotice = workCardResult ? (workCardResult.replacement_booking_id ? 'Replacement created. Review the new work card before approving it.' : 'Work card deleted. Loading updated business records.') : '';
+  const mutationNotice = workCardResult ? (workCardResult.archived ? 'Work card archived. Financial records and inventory are unchanged.' : workCardResult.restored_booking_id ? 'Work card restored. Create new customer links if needed.' : workCardResult.replacement_booking_id ? 'Replacement created. Review the new work card before approving it.' : 'Work card deleted. Loading updated business records.') : '';
   const [notice, setNotice] = useState(mutationNotice);
   useEffect(() => {
     if (!mutationNotice) return;
@@ -207,7 +209,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
   }, [mutationNotice]);
   const [loadingBookings, setLoadingBookings] = useState(true);
   const [proposalJob, setProposalJob] = useState(null);
-  const [selectedBookingId, setSelectedBookingId] = useState(workCardResult?.replacement_booking_id || null);
+  const [selectedBookingId, setSelectedBookingId] = useState(workCardResult?.replacement_booking_id || workCardResult?.restored_booking_id || null);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [customerWorkCard, setCustomerWorkCard] = useState(null);
   React.useLayoutEffect(() => {
@@ -269,7 +271,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
         const mapped = await Promise.all((data || []).map(async row => {
           const job = mapDatabaseBooking(row);
           const proposal = latestProposals.get(row.id);
-          if (proposal) {
+          if (proposal && !(proposal.status === 'awaiting_customer' && proposal.expires_at && new Date(proposal.expires_at).getTime() <= Date.now())) {
             job.proposalStatus = proposal.status;
             job.proposalType = proposal.proposal_type;
             job.proposalResponse = proposal.response;
@@ -650,6 +652,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
   }
 
   async function saveExpense(expense) {
+    if(expense.booking_id&&jobs.some(job=>job.id===expense.booking_id&&job.archivedAt)){setNotice('Restore the archived work card before adding an expense.');return false;}
     const { data: { user }, error: userError } = await supabase.auth.getUser();
     if (userError || !user) { setNotice('Please sign in again before saving an expense.'); return false; }
     let receiptPath = null;
@@ -706,8 +709,9 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
   }
 
   async function deleteExpense(id) {
-    if (!window.confirm('Delete this expense?')) return;
     const expense = expenses.find(item => item.id === id);
+    if(expense?.booking_id&&jobs.some(job=>job.id===expense.booking_id&&job.archivedAt)){setNotice('Restore the archived work card before changing its expenses.');return;}
+    if (!window.confirm('Delete this expense?')) return;
     const { error } = await supabase.from('business_expenses').delete().eq('id', id);
     if (error) { setNotice('We could not delete that expense. Please try again.'); return; }
     if (expense?.receipt_path) await supabase.storage.from('booking-photos').remove([expense.receipt_path]);
@@ -717,8 +721,12 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
   }
 
   const saveJobs = (next) => setJobs(next);
-  const pending = jobs.filter(j => j.status === 'Needs approval').length;
-  const today = jobs.filter(j => j.date === 'Today').length;
+  const activeJobs = jobs.filter(job=>!job.archivedAt);
+  const archivedIds = new Set(jobs.filter(job=>job.archivedAt).map(job=>job.id));
+  const activeAppointmentRequests = appointmentRequests.filter(request=>!archivedIds.has(request.booking_id));
+  const activeBookingMessages = bookingMessages.filter(message=>!archivedIds.has(message.booking_id));
+  const pending = activeJobs.filter(j => j.status === 'Needs approval').length;
+  const today = activeJobs.filter(j => j.date === 'Today').length;
 
   const businessPages = [
     { name: 'Business Overview', label: 'Overview', icon: CircleDollarSign },
@@ -745,11 +753,18 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
       p_details: String(details || '').trim() || null
     });
     if (error) throw new Error(error.message || 'The work card could not be removed.');
-    if (!data?.success || data.deleted_booking_id !== job.id || (reason === 'replacement') !== Boolean(data.replacement_booking_id)) {
+    if (!data?.success || data.deleted_booking_id !== job.id || (reason === 'replacement') !== Boolean(data.replacement_booking_id) || (reason === 'other') !== Boolean(data.archived)) {
       throw new Error('Could not confirm the result. Refresh your bookings and check the deletion history before trying again.');
     }
     // Remount the owner view to reload bookings, messages, payments, tips, expenses,
     // materials and inventory from the database after the atomic operation commits.
+    onWorkCardRemoved(data);
+  }
+
+  async function restoreWorkCard(job) {
+    const {data,error}=await supabase.rpc('restore_work_card',{p_booking_id:job.id});
+    if(error)throw new Error(error.message||'The work card could not be restored.');
+    if(!data?.success||data.restored_booking_id!==job.id)throw new Error('Could not confirm restoration. Refresh bookings and check the history before retrying.');
     onWorkCardRemoved(data);
   }
 
@@ -957,12 +972,12 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
       <header className="topbar"><button className="mobile-menu icon-button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Menu"><Menu/></button><div className="crumb">Workspace <ChevronRight size={14}/> <strong>{page}</strong></div><div className="top-actions"><a className="customer-preview-link" href="?book">Customer page</a><span className="today-label">OWNER VIEW</span><button className="primary small" onClick={() => setShowForm(true)}><Plus size={16}/> New booking</button></div></header>
       <div className="content">
         {notice && <div className="notice">{notice}</div>}
-        {page === 'Dashboard' && <Dashboard appointmentRequests={appointmentRequests} jobs={jobs} pending={pending} today={today} loading={loadingBookings} messages={bookingMessages} inventoryItems={inventoryItems} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
+        {page === 'Dashboard' && <Dashboard appointmentRequests={activeAppointmentRequests} jobs={activeJobs} pending={pending} today={today} loading={loadingBookings} messages={activeBookingMessages} inventoryItems={inventoryItems} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} materials={bookingMaterials} inventoryItems={inventoryItems} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses || loadingMaterials || loadingInventory}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onRemoveWorkCard={removeWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
-        {page === 'Messages' && <MessagesPage appointmentRequests={appointmentRequests} requestError={requestError} onReviewRequest={reviewAppointmentRequest} onPropose={setProposalJob} messages={bookingMessages} jobs={jobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
-        {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} onRemoveWorkCard={removeWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard} onNewBooking={c=>{setBookingCustomer(c);setShowForm(true);}}/>)}
-        {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} recordsLoading={loadingMaterials||loadingPayments||loadingTips||loadingExpenses} initialHistory={Boolean(workCardResult?.archived)} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onRemoveWorkCard={removeWorkCard} onRestoreWorkCard={restoreWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
+        {page === 'Messages' && <MessagesPage appointmentRequests={activeAppointmentRequests} requestError={requestError} onReviewRequest={reviewAppointmentRequest} onPropose={setProposalJob} messages={activeBookingMessages} jobs={activeJobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} recordsLoading={loadingMaterials||loadingPayments||loadingTips||loadingExpenses} onRemoveWorkCard={removeWorkCard} onRestoreWorkCard={restoreWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard} onNewBooking={c=>{setBookingCustomer(c);setShowForm(true);}}/>)}
+        {page === 'Calendar' && <CalendarPage jobs={activeJobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
@@ -1129,7 +1144,7 @@ function ExpensesPage({ expenses, jobs, loading, onSave, onDelete }) {
         <label>Amount ($)<input type="number" min="0.01" step="0.01" required value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Example: 42.50"/></label>
         <label>Date<input type="date" required value={date} onChange={e=>setDate(e.target.value)}/></label>
         <label>Category<select value={category} onChange={e=>setCategory(e.target.value)}>{['Materials','Tools','Supplies','Fuel','Vehicle','Equipment','Other'].map(value=><option key={value}>{value}</option>)}</select></label>
-        <label>Related job (optional)<select value={bookingId} onChange={e=>setBookingId(e.target.value)}><option value="">General business expense</option>{jobs.map(job=><option key={job.id} value={job.id}>{job.customer} — {job.service}</option>)}</select></label>
+        <label>Related job (optional)<select value={bookingId} onChange={e=>setBookingId(e.target.value)}><option value="">General business expense</option>{jobs.filter(job=>!job.archivedAt).map(job=><option key={job.id} value={job.id}>{job.customer} — {job.service}</option>)}</select></label>
       </div>
       <label>Description (optional)<input value={description} onChange={e=>setDescription(e.target.value)} placeholder="What was this purchase for?"/></label>
       <label className="payment-input-label">Receipt photo (optional)<input id="general-expense-receipt" type="file" accept="image/*" onChange={e=>setReceiptFile(e.target.files?.[0] || null)}/><small className="payment-help">Choose a photo or take a picture. Maximum 8 MB.</small></label>
@@ -1141,7 +1156,7 @@ function ExpensesPage({ expenses, jobs, loading, onSave, onDelete }) {
       return <div className="payment-row expense-row" key={item.id}>
         <span className="payment-row-main"><strong>{item.category}</strong><small>{item.expense_date} · {job ? job.customer + ' — ' + job.service : 'General business expense'}</small>{item.description && <small>{item.description}</small>}{item.receiptUrl && <small><a href={item.receiptUrl} target="_blank" rel="noreferrer">View receipt</a></small>}</span>
         <span className="payment-row-balance"><strong>${Number(item.amount).toFixed(2)}</strong></span>
-        <button className="text-button" type="button" onClick={()=>onDelete(item.id)}>Delete</button>
+        {job?.archivedAt?<small className="payment-help">Archived job</small>:<button className="text-button" type="button" onClick={()=>onDelete(item.id)}>Delete</button>}
       </div>;
     })}</div> : <div className="empty"><strong>No expenses recorded yet</strong><span>Add your first purchase above.</span></div>}
   </>;
@@ -1308,27 +1323,28 @@ function CalendarPage({ jobs, loading, onView }) {
   </div>;
 }
 
-function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onRemoveWorkCard, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], payments = [], onSaveTip, onComplete, onNew, onAdjust, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
+function Bookings({jobs, loading, recordsLoading, initialHistory=false, initialFilter, selectedBookingId, onSelectBooking, onRemoveWorkCard, onRestoreWorkCard, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], payments = [], onSaveTip, onComplete, onNew, onAdjust, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
-  const [showDeletedHistory, setShowDeletedHistory] = useState(false);
+  const [showDeletedHistory, setShowDeletedHistory] = useState(initialHistory);
+  const activeJobs=jobs.filter(job=>!job.archivedAt);
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
   const filters = [
-    { label: 'All', count: jobs.length, test: () => true },
-    { label: 'Today', count: jobs.filter(j => j.date === 'Today').length, test: j => j.date === 'Today' },
-    { label: 'Needs approval', count: jobs.filter(j => j.status === 'Needs approval').length, test: j => j.status === 'Needs approval' },
-    { label: 'Awaiting customer', count: jobs.filter(j => j.proposalStatus === 'awaiting_customer').length, test: j => j.proposalStatus === 'awaiting_customer' },
-    { label: 'Approved', count: jobs.filter(j => j.status === 'Approved').length, test: j => j.status === 'Approved' },
-    { label: 'Declined', count: jobs.filter(j => j.status === 'Declined').length, test: j => j.status === 'Declined' },
-    { label: 'Revised accepted', count: jobs.filter(j => j.proposalStatus === 'accepted').length, test: j => j.proposalStatus === 'accepted' },
-    { label: 'Revised declined', count: jobs.filter(j => j.proposalStatus === 'declined').length, test: j => j.proposalStatus === 'declined' },
-    { label: 'Completed', count: jobs.filter(j => j.status === 'Completed').length, test: j => j.status === 'Completed' }
+    { label: 'All', count: activeJobs.length, test: () => true },
+    { label: 'Today', count: activeJobs.filter(j => j.date === 'Today').length, test: j => j.date === 'Today' },
+    { label: 'Needs approval', count: activeJobs.filter(j => j.status === 'Needs approval').length, test: j => j.status === 'Needs approval' },
+    { label: 'Awaiting customer', count: activeJobs.filter(j => j.proposalStatus === 'awaiting_customer').length, test: j => j.proposalStatus === 'awaiting_customer' },
+    { label: 'Approved', count: activeJobs.filter(j => j.status === 'Approved').length, test: j => j.status === 'Approved' },
+    { label: 'Declined', count: activeJobs.filter(j => j.status === 'Declined').length, test: j => j.status === 'Declined' },
+    { label: 'Revised accepted', count: activeJobs.filter(j => j.proposalStatus === 'accepted').length, test: j => j.proposalStatus === 'accepted' },
+    { label: 'Revised declined', count: activeJobs.filter(j => j.proposalStatus === 'declined').length, test: j => j.proposalStatus === 'declined' },
+    { label: 'Completed', count: activeJobs.filter(j => j.status === 'Completed').length, test: j => j.status === 'Completed' }
   ];
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
-  const filtered = jobs.filter(activeFilter.test);
+  const filtered = activeJobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails key={selectedJob.id} job={selectedJob} onBack={() => onSelectBooking(null)} onRemoveWorkCard={onRemoveWorkCard} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose} inventoryItems={inventoryItems} materials={materials} onAddMaterial={onAddMaterial} onChangeMaterial={onChangeMaterial}/>;
-  if (showDeletedHistory) return <DeletedWorkCardHistory jobs={jobs} onBack={()=>setShowDeletedHistory(false)} onView={id=>{setShowDeletedHistory(false);onSelectBooking(id);}}/>;
-  return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div style={{display:'flex',justifyContent:'flex-end',marginBottom:12}}><button type="button" className="secondary" onClick={()=>setShowDeletedHistory(true)}><ClipboardList size={16}/> Deleted work cards</button></div><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
+  if (selectedJob) return <BookingDetails key={selectedJob.id} job={selectedJob} onBack={() => onSelectBooking(null)} recordsLoading={recordsLoading} onRemoveWorkCard={onRemoveWorkCard} onRestoreWorkCard={onRestoreWorkCard} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose} inventoryItems={inventoryItems} materials={materials} onAddMaterial={onAddMaterial} onChangeMaterial={onChangeMaterial}/>;
+  if (showDeletedHistory) return <DeletedWorkCardHistory jobs={jobs} jobsLoading={loading} onBack={()=>setShowDeletedHistory(false)} onView={onSelectBooking}/>;
+  return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div style={{display:'flex',justifyContent:'flex-end',marginBottom:12}}><button type="button" className="secondary" onClick={()=>setShowDeletedHistory(true)}><ClipboardList size={16}/> Archived &amp; deleted work cards</button></div><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
 
 
@@ -1440,7 +1456,7 @@ function CustomersPage({ jobs, loading, onView, selected, setSelected, onNewBook
     <div className="section-head"><h2>Contact information</h2><button type="button" className="text-button" onClick={()=>beginEdit(customer)}>Edit customer</button></div><p>Preferred contact: {customer.contact_preferences?.join(', ') || 'Not specified'}</p>
     <div className="payment-list">{[...customer.phones].map(p=><div className="payment-row" key={'p'+p}><span className="payment-row-main"><strong>{p}</strong><small>Phone</small></span><a href={'tel:'+p}>Call</a><a href={'sms:'+p}>Text</a></div>)}{[...customer.emails].map(e=><div className="payment-row" key={'e'+e}><span className="payment-row-main"><strong>{e}</strong><small>Email</small></span><a href={'mailto:'+e}>Email</a></div>)}{[...customer.addresses].map(a=><div className="payment-row" key={'a'+a}><span className="payment-row-main"><strong>{a}</strong><small>Service address</small></span></div>)}</div>
     <div className="section-head"><h2>Private notes</h2></div><p style={{whiteSpace:"pre-wrap"}}>{customer.notes || "No notes yet."}</p><div className="section-head"><div><h2>Booking history</h2><p>Tap any work card to view its details.</p></div></div>
-    <div className="payment-list">{customer.jobs.map(j=><button type="button" className="payment-row" key={j.id} onClick={()=>onView(j.id)}><span className="payment-row-main"><strong>{j.service}</strong><small>{j.rawDate || j.date} · {j.status}</small></span><span className="calendar-open">Details ›</span></button>)}</div>
+    <div className="payment-list">{customer.jobs.map(j=><button type="button" className="payment-row" key={j.id} onClick={()=>onView(j.id)}><span className="payment-row-main"><strong>{j.service}</strong><small>{j.rawDate || j.date} · {j.archivedAt?'Archived · ':''}{j.status}</small></span><span className="calendar-open">Details ›</span></button>)}</div>
   </>;
   return <><PageHeading eyebrow="CUSTOMER DIRECTORY" title="Customers" desc="Find your customers and their booking history in one place."/>
     <button type="button" className="text-button" onClick={()=>beginEdit(null)}>+ Add customer</button><label className="payment-input-label">Search customers<input type="search" placeholder="Name, phone, email or address" value={search} onChange={e=>setSearch(e.target.value)}/></label>
@@ -1465,7 +1481,7 @@ function PaymentsPage({ jobs, payments = [], loading, loadingPayments, onView })
     <div className="section-head"><div><h2>Customer balances</h2><p>Tap a job to record or update a payment.</p></div><span>{billable.length} billable jobs</span></div>
     {loading ? <div className="empty">Loading payments…</div> : billable.length ? <div className="payment-list">
       {billable.map(job => { const p = paymentAmounts(job); return <button type="button" className="payment-row" key={job.id} onClick={() => onView(job.id)}>
-        <span className="payment-row-main"><strong>{job.customer}</strong><small>{job.service} · {job.date}</small></span>
+        <span className="payment-row-main"><strong>{job.customer}</strong><small>{job.service} · {job.date}{job.archivedAt?' · Archived':''}</small></span>
         <span className="payment-row-balance"><strong>${p.remaining.toFixed(2)} owed</strong><small>${p.paid.toFixed(2)} of ${p.total.toFixed(2)} paid</small></span>
         <span className={'payment-status ' + p.status.toLowerCase().replace(' ', '-')}>{p.status}</span><span className="calendar-open">Details ›</span>
       </button>; })}
@@ -1510,7 +1526,11 @@ function AppointmentSharing({job}){
   </section>;
 }
 
-function BookingDetails({job, onBack, backLabel='Back to bookings', onRemoveWorkCard, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
+function BookingDetails(props) {
+  return props.job.archivedAt ? <ArchivedWorkCardDetails {...props}/> : <ActiveBookingDetails {...props}/>;
+}
+
+function ActiveBookingDetails({job, onBack, backLabel='Back to bookings', onRemoveWorkCard, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
   const [showInvoice, setShowInvoice] = useState(false);
   const [showRemoval, setShowRemoval] = useState(false);
   const [invoiceBusy,setInvoiceBusy]=useState(false);
@@ -1781,16 +1801,18 @@ function workCardRemovalLabel(reason) {
   return workCardRemovalReasons.find(entry=>entry.value===(reason==='replacement'?'error':reason))?.label || 'Reason not recorded';
 }
 
-function RemoveWorkCardModal({job,onClose,onConfirm}) {
-  const [reason,setReason]=useState('');
-  const [createReplacement,setCreateReplacement]=useState(false);
+function RemoveWorkCardModal({job,onClose,onConfirm,initialReason='',initialReplacement=false}) {
+  const [reason,setReason]=useState(initialReason);
+  const [createReplacement,setCreateReplacement]=useState(initialReplacement);
   const [details,setDetails]=useState('');
   const [confirmed,setConfirmed]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const requestInFlight=useRef(false);
+  const availableReasons=workCardRemovalReasons.filter(entry=>!job.archivedAt||entry.value!=='other');
   const replacement=reason==='error'&&createReplacement;
-  const valid=workCardRemovalReasons.some(entry=>entry.value===reason) && (reason!=='other'||details.trim().length>0) && confirmed;
+  const archive=reason==='other';
+  const valid=availableReasons.some(entry=>entry.value===reason) && (!archive||details.trim().length>0) && confirmed;
   const submit=async event=>{
     event.preventDefault();
     if(requestInFlight.current||!valid)return;
@@ -1804,24 +1826,102 @@ function RemoveWorkCardModal({job,onClose,onConfirm}) {
   };
   return <div className="modal-backdrop" onMouseDown={event=>{if(!busy&&event.target===event.currentTarget)onClose();}}>
     <form className="modal" role="dialog" aria-modal="true" aria-labelledby="remove-work-card-title" onSubmit={submit}>
-      <div className="modal-head"><div><h2 id="remove-work-card-title">{replacement?'Replace work card':'Delete work card'}</h2><p style={{margin:'6px 0 0',fontSize:13}}>{job.customer} · {job.service}</p></div><button type="button" className="icon-button" aria-label="Close" disabled={busy} onClick={onClose}><X/></button></div>
-      <label>Reason (required)<select required value={reason} disabled={busy} onChange={event=>{setReason(event.target.value);setCreateReplacement(false);setConfirmed(false);setError('');}}><option value="">Choose a reason</option>{workCardRemovalReasons.map(entry=><option key={entry.value} value={entry.value}>{entry.label}</option>)}</select></label>
+      <div className="modal-head"><div><h2 id="remove-work-card-title">{replacement?'Replace work card':archive?'Archive work card':'Delete work card'}</h2><p style={{margin:'6px 0 0',fontSize:13}}>{job.customer} · {job.service}</p></div><button type="button" className="icon-button" aria-label="Close" disabled={busy} onClick={onClose}><X/></button></div>
+      <label>Reason (required)<select required value={reason} disabled={busy} onChange={event=>{setReason(event.target.value);setCreateReplacement(false);setConfirmed(false);setError('');}}><option value="">Choose a reason</option>{availableReasons.map(entry=><option key={entry.value} value={entry.value}>{entry.label}</option>)}</select></label>
       {reason==='error'&&<label style={{display:'flex',alignItems:'flex-start',gap:10,fontSize:13,lineHeight:1.4}}><input type="checkbox" checked={createReplacement} disabled={busy} onChange={event=>{setCreateReplacement(event.target.checked);setConfirmed(false);setError('');}} style={{width:20,height:20,flex:'0 0 20px',margin:0}}/><span>Create a replacement work card</span></label>}
-      <label>{reason==='other'?'Explain your reason (required)':'Additional notes (optional)'}<textarea rows="3" maxLength={2000} required={reason==='other'} value={details} disabled={busy} onChange={event=>setDetails(event.target.value)} placeholder={reason==='other'?'Why is this work card being deleted?':'Add any useful details for your history.'}/></label>
+      <label>{reason==='other'?'Explain your reason (required)':'Additional notes (optional)'}<textarea rows="3" maxLength={2000} required={reason==='other'} value={details} disabled={busy} onChange={event=>setDetails(event.target.value)} placeholder={archive?'Why are you archiving this work card?':'Add any useful details for your history.'}/></label>
       {reason&&<>
-        <div style={{background:replacement?'#eef4ef':'#fff3ee',border:'1px solid '+(replacement?'#dce6dc':'#ecd4c9'),borderRadius:8,padding:12,marginBottom:14,fontSize:13,lineHeight:1.5}}>
-          {replacement?<><strong>A fresh card will be created.</strong><p style={{margin:'5px 0 0'}}>Job details, photos, payments, tips, expenses, materials and mileage transfer. Inventory stays unchanged. Old appointment and invoice links and proposals become unavailable. The new card needs approval.</p></>:<><strong>This permanently removes the work card.</strong><p style={{margin:'5px 0 0'}}>Associated payments, tips, expenses, materials, mileage, proposals and messages will be removed, stock used from inventory will be restored, and old customer links will stop working. This does not issue any refunds or send a customer message.</p></>}
+        <div style={{background:replacement||archive?'#eef4ef':'#fff3ee',border:'1px solid '+(replacement||archive?'#dce6dc':'#ecd4c9'),borderRadius:8,padding:12,marginBottom:14,fontSize:13,lineHeight:1.5}}>
+          {archive?<><strong>The card will be archived, not deleted.</strong><p style={{margin:'5px 0 0'}}>It will leave your active bookings and calendar. Payments, tips, expenses, materials, mileage and inventory activity are retained. Old customer links are disabled. You can restore, permanently delete or replace the card later from history.</p></>:replacement?<><strong>A fresh card will be created.</strong><p style={{margin:'5px 0 0'}}>Job details, photos, payments, tips, expenses, materials and mileage transfer. Inventory stays unchanged. Old appointment and invoice links and proposals become unavailable. The new card needs approval.</p></>:<><strong>This permanently removes the work card.</strong><p style={{margin:'5px 0 0'}}>Associated payments, tips, expenses, materials, mileage, proposals and messages will be removed, stock used from inventory will be restored, and old customer links will stop working. This does not issue any refunds or send a customer message.</p></>}
           <p style={{margin:'8px 0 0'}}>The customer profile and a private deletion history entry are kept.</p>
         </div>
-        <label style={{display:'flex',alignItems:'flex-start',gap:10,fontSize:12,lineHeight:1.4}}><input required type="checkbox" checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)} style={{width:20,height:20,flex:'0 0 20px',margin:0}}/><span>{replacement?'I understand the original card and old links will be removed.':'I understand this removes the associated business records and cannot be undone here.'}</span></label>
+        <label style={{display:'flex',alignItems:'flex-start',gap:10,fontSize:12,lineHeight:1.4}}><input required type="checkbox" checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)} style={{width:20,height:20,flex:'0 0 20px',margin:0}}/><span>{archive?'I understand the card will be archived and its old customer links will stop working.':replacement?'I understand the original card and old links will be removed.':'I understand this removes the associated business records and cannot be undone here.'}</span></label>
       </>}
       {error&&<p role="alert" style={{color:'#a12d2d',fontSize:13,overflowWrap:'anywhere'}}>{error}</p>}
-      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="primary" style={replacement?undefined:{background:'#9f3535'}} disabled={busy||!valid}>{busy?'Saving…':replacement?'Create replacement':'Delete work card'}</button></div>
+      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="primary" style={replacement||archive?undefined:{background:'#9f3535'}} disabled={busy||!valid}>{busy?'Saving…':archive?'Archive work card':replacement?'Create replacement':'Permanently delete work card'}</button></div>
     </form>
   </div>;
 }
 
-function DeletedWorkCardHistory({jobs,onBack,onView}) {
+function ArchivedWorkCardDetails({job,onBack,backLabel='Back to bookings',onRestoreWorkCard,onRemoveWorkCard,recordsLoading,expenses=[],tips=[],payments=[],materials=[]}) {
+  const [reasonDetails,setReasonDetails]=useState('');
+  const [mode,setMode]=useState('');
+  const [restoring,setRestoring]=useState(false);
+  const [error,setError]=useState('');
+  const restoreInFlight=useRef(false);
+  useEffect(()=>{
+    let active=true;
+    setReasonDetails('');
+    if(job.archiveHistoryId) supabase.from('work_card_deletion_history')
+      .select('reason_details').eq('id',job.archiveHistoryId).maybeSingle()
+      .then(({data})=>{if(active)setReasonDetails(data?.reason_details||'');})
+      .catch(()=>{});
+    return ()=>{active=false;};
+  },[job.archiveHistoryId]);
+  const restore=async()=>{
+    if(restoreInFlight.current||!onRestoreWorkCard)return;
+    if(!window.confirm('Restore this work card to your bookings? Existing customer links will remain disabled.'))return;
+    restoreInFlight.current=true;setRestoring(true);setError('');
+    try{await onRestoreWorkCard(job);}
+    catch(err){restoreInFlight.current=false;setRestoring(false);setError(err?.message||'Could not confirm restoration. Check bookings before retrying.');}
+  };
+  const money=value=>Number(value||0).toLocaleString('en-US',{style:'currency',currency:'USD'});
+  const jobPayments=payments.filter(entry=>entry.booking_id===job.id);
+  const jobTips=tips.filter(entry=>entry.booking_id===job.id);
+  const jobExpenses=expenses.filter(entry=>entry.booking_id===job.id);
+  const jobMaterials=materials.filter(entry=>entry.booking_id===job.id);
+  return <div className="booking-details">
+    <button type="button" className="text-button back-to-bookings" onClick={onBack}>‹ {backLabel}</button>
+    <PageHeading eyebrow="ARCHIVED WORK CARD" title={job.customer||'Customer booking'} desc={job.service}/>
+    <section className="panel" style={{marginBottom:16}}>
+      <div className="panel-title"><div><h3>Archived {job.archivedAt?new Date(job.archivedAt).toLocaleDateString():''}</h3><p>Removed from the active schedule. Financial records and inventory have been retained.</p></div><span className="status pending">Archived</span></div>
+      {reasonDetails&&<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontSize:13}}><strong>Reason:</strong> {reasonDetails}</p>}
+      <div className="details-action-buttons" style={{marginTop:12}}>
+        <button type="button" className="primary" disabled={restoring||recordsLoading} onClick={restore}>{restoring?'Restoring…':'Restore work card'}</button>
+        <button type="button" className="secondary" disabled={restoring||recordsLoading} onClick={()=>setMode('replacement')}>Create replacement</button>
+        <button type="button" className="secondary" style={{color:'#9f3535',background:'#f9eeee'}} disabled={restoring||recordsLoading} onClick={()=>setMode('delete')}><Trash2 size={16}/> Permanently delete</button>
+      </div>
+      {recordsLoading&&<small className="payment-help">Loading associated business records…</small>}
+      {error&&<p role="alert" style={{color:'#9f3535',fontSize:13}}>{error}</p>}
+      <small className="payment-help">Restore or replace to resume editing. Existing customer links do not automatically reactivate.</small>
+    </section>
+    <div className="details-grid">
+      <section className="panel details-panel">
+        <h3>Appointment</h3>
+        <p><b>Original status</b><span>{job.status}</span></p>
+        <p><b>Service</b><span>{job.service}</span></p>
+        <p><b>Date and time</b><span>{job.rawDate||job.date} · {job.time}</span></p>
+        <p><b>Duration</b><span>{job.duration?job.duration+' hours':'Quote required'}</span></p>
+        <p><b>Address</b><span>{job.address||'Not provided'}</span></p>
+        <p><b>Business mileage</b><strong>{Number(job.businessMiles||0).toLocaleString()} mi</strong></p>
+      </section>
+      <section className="panel details-panel"><h3>Customer contact</h3>
+        <p><b>Name</b><span>{job.customer}</span></p><p><b>Phone</b><span>{job.phone||'Not provided'}</span></p><p><b>Email</b><span>{job.email||'Not provided'}</span></p><p><b>Preferred contact</b><span>{(job.contactPreferences||[]).join(', ')||'Not specified'}</span></p>
+      </section>
+      <section className="panel details-panel"><h3>Payment history</h3>
+        <p><b>Job total</b><strong>{money(job.price)}</strong></p><p><b>Amount paid</b><strong>{money(job.amountPaid)}</strong></p><p><b>Remaining balance</b><strong>{money(Math.max(0,Number(job.price||0)-Number(job.amountPaid||0)))}</strong></p>
+        {jobPayments.map(item=><p key={item.id}><span>{item.payment_date||'Opening balance'} · {item.payment_method||'Not recorded'}</span><strong>{money(item.amount)}</strong></p>)}
+      </section>
+      <section className="panel details-panel"><h3>Tips and expenses</h3>
+        <p><b>Total tips</b><strong>{money(jobTips.reduce((sum,item)=>sum+Number(item.amount||0),0))}</strong></p>
+        {jobTips.map(item=><p key={item.id}><span>{item.tip_date||''} · {item.tip_method||'Tip'}</span><strong>{money(item.amount)}</strong></p>)}
+        <p><b>Total expenses</b><strong>{money(jobExpenses.reduce((sum,item)=>sum+Number(item.amount||0),0))}</strong></p>
+        {jobExpenses.map(item=><p key={item.id}><span>{item.category||'Expense'} · {item.expense_date||''}{item.receiptUrl&&<> · <a href={item.receiptUrl} target="_blank" rel="noreferrer">Receipt</a></>}</span><strong>{money(item.amount)}</strong></p>)}
+      </section>
+      <section className="panel details-panel details-wide"><h3>Materials &amp; products</h3>
+        {jobMaterials.length?jobMaterials.map(item=><p key={item.id}><span>{item.item_name} · Qty {Number(item.quantity||0)} · {item.inventory_item_id?'From inventory':'Purchased for job'}</span><strong>{money(item.customer_charge)} charged</strong></p>):<small className="payment-help">{recordsLoading?'Loading materials…':'No materials recorded.'}</small>}
+        <p><b>Material charges</b><strong>{money(jobMaterials.reduce((sum,item)=>sum+Number(item.customer_charge||0),0))}</strong></p>
+        <p><b>Material costs</b><strong>{money(jobMaterials.reduce((sum,item)=>sum+Number(item.unit_cost||0)*Number(item.quantity||0),0))}</strong></p>
+      </section>
+      <section className="panel details-panel details-wide"><h3>Job details</h3><p className="details-notes">{job.notes?renderNotesWithLinks(job.notes):'No additional job details provided.'}</p>
+        {job.photoUrls?.length>0&&<div className="details-photos">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View attached photo {index+1}</a>)}</div>}
+      </section>
+    </div>
+    {mode&&<RemoveWorkCardModal job={job} initialReason={mode==='replacement'?'error':''} initialReplacement={mode==='replacement'} onClose={()=>setMode('')} onConfirm={(reason,details)=>onRemoveWorkCard(job,reason,details)}/>}
+  </div>;
+}
+
+function DeletedWorkCardHistory({jobs,jobsLoading,onBack,onView}) {
   const [records,setRecords]=useState([]);
   const [page,setPage]=useState(0);
   const [more,setMore]=useState(false);
@@ -1833,7 +1933,7 @@ function DeletedWorkCardHistory({jobs,onBack,onView}) {
     let active=true;
     setLoading(true);setError('');
     supabase.from('work_card_deletion_history')
-      .select('id,booking_id,replacement_booking_id,customer_name,service,booking_date,reason,reason_details,summary,deleted_at')
+      .select('id,booking_id,replacement_booking_id,customer_name,service,booking_date,reason,reason_details,summary,deleted_at,action_type')
       .order('deleted_at',{ascending:false}).order('id',{ascending:false})
       .range(page*pageSize,(page+1)*pageSize)
       .then(({data,error})=>{
@@ -1847,20 +1947,25 @@ function DeletedWorkCardHistory({jobs,onBack,onView}) {
   const money=value=>Number(value||0).toLocaleString('en-US',{style:'currency',currency:'USD'});
   return <>
     <button type="button" className="text-button back-to-bookings" onClick={onBack}>‹ Back to bookings</button>
-    <PageHeading eyebrow="PRIVATE BUSINESS RECORDS" title="Deleted work cards" desc="View why cards were deleted or replaced and the recorded totals at the time."/>
+    <PageHeading eyebrow="PRIVATE BUSINESS RECORDS" title="Archived & deleted work cards" desc="Review archived cards, deletion reasons and replacement history."/>
     {loading?<div className="empty">Loading history…</div>:error?<div className="empty" role="alert">{error}<button type="button" className="secondary" onClick={()=>setRetry(n=>n+1)}>Try again</button></div>:records.length?records.map(record=>{
       const replacement=Boolean(record.replacement_booking_id);
-      const canView=replacement&&jobs.some(job=>job.id===record.replacement_booking_id);
+      const archived=record.action_type==='archived';
+      const restored=record.action_type==='restored';
+      const currentArchive=archived&&jobs.some(job=>job.id===record.booking_id&&job.archivedAt&&job.archiveHistoryId===record.id);
+      const viewId=currentArchive||restored?record.booking_id:record.replacement_booking_id;
+      const canView=Boolean(viewId)&&jobs.some(job=>job.id===viewId);
       const summary=record.summary||{};
       return <section className="panel" key={record.id} style={{marginBottom:12,overflowWrap:'anywhere'}}>
-        <div className="panel-title" style={{alignItems:'flex-start',gap:10}}><div><h3>{record.customer_name||'Customer'} · {record.service||'Work card'}</h3><p>{record.booking_date?new Date(record.booking_date+'T12:00:00').toLocaleDateString():'No service date'}</p></div><span className={replacement?'status approved':'status declined'}>{replacement?'Replaced':'Deleted'}</span></div>
+        <div className="panel-title" style={{alignItems:'flex-start',gap:10}}><div><h3>{record.customer_name||'Customer'} · {record.service||'Work card'}</h3><p>{record.booking_date?new Date(record.booking_date+'T12:00:00').toLocaleDateString():'No service date'}</p></div><span className={archived?'status pending':restored||replacement?'status approved':'status declined'}>{archived?'Archived':restored?'Restored':replacement?'Replaced':'Deleted'}</span></div>
         <p style={{fontSize:13,margin:'8px 0'}}><strong>{workCardRemovalLabel(record.reason)}</strong> · {record.deleted_at?new Date(record.deleted_at).toLocaleString():''}</p>
         {record.reason_details&&<p style={{fontSize:13,whiteSpace:'pre-wrap'}}>{record.reason_details}</p>}
         <div className="proposal-review"><p><strong>Job total:</strong> {money(summary.job_total)}</p><p><strong>Recorded payments:</strong> {money(summary.amount_paid)}</p><p><strong>Tips:</strong> {money(summary.tips)} · <strong>Expenses:</strong> {money(summary.expenses)}</p><p><strong>Material charges:</strong> {money(summary.material_charges)} · <strong>Mileage:</strong> {Number(summary.business_miles||0).toLocaleString()} mi</p></div>
-        {canView&&<button type="button" className="secondary" onClick={()=>onView(record.replacement_booking_id)}>View replacement work card <ChevronRight size={16}/></button>}
+        {canView&&<button type="button" className="secondary" onClick={()=>onView(viewId)}>{currentArchive?'Open archived work card':restored?'View restored work card':'View replacement work card'} <ChevronRight size={16}/></button>}
+        {archived&&!currentArchive&&!jobsLoading&&<small className="payment-help">This archive is closed. See later history for the outcome.</small>}
         {replacement&&!canView&&<small className="payment-help">Replacement work card is not currently available.</small>}
       </section>;
-    }):<div className="empty"><ClipboardList size={24}/><strong>No deleted work cards</strong><span>Deleted or replaced cards will appear here.</span></div>}
+    }):<div className="empty"><ClipboardList size={24}/><strong>No archived or deleted work cards</strong><span>Archived, restored, deleted and replaced cards will appear here.</span></div>}
     {(page>0||more)&&<div className="modal-actions" style={{justifyContent:'space-between',alignItems:'center'}}><button type="button" className="secondary" disabled={loading||page===0} onClick={()=>setPage(p=>p-1)}>Previous</button><small>Page {page+1}</small><button type="button" className="secondary" disabled={loading||!more} onClick={()=>setPage(p=>p+1)}>Next</button></div>}
   </>;
 }
@@ -1915,7 +2020,7 @@ function MileagePage({ jobs, loading, onView }) {
     <div className="section-head"><div><h2>Mileage by job</h2><p>Tap a job to review or correct its mileage.</p></div><span>{entries.length} {entries.length === 1 ? 'job' : 'jobs'}</span></div>
     {loading ? <div className="empty">Loading mileage…</div> : entries.length ? <div className="payment-list">
       {entries.map(job => <button type="button" className="payment-row" key={job.id} onClick={() => onView(job.id)}>
-        <span className="payment-row-main"><strong>{job.customer}</strong><small>{job.service} · {job.rawDate || job.date}</small></span>
+        <span className="payment-row-main"><strong>{job.customer}</strong><small>{job.service} · {job.rawDate || job.date}{job.archivedAt?' · Archived':''}</small></span>
         <span className="payment-row-balance"><strong>{formatMiles(Number(job.businessMiles || 0))} mi</strong><small>{job.address || 'Job address not listed'}</small></span>
         <span className="calendar-open">Details ›</span>
       </button>)}
