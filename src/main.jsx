@@ -78,7 +78,7 @@ function AuthGate() {
     <div className="recovery-brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div>
     <h1>{access?.status === 'error' ? 'Could not verify access' : 'Owner access only'}</h1>
     <p>{access?.status === 'error' ? 'Please refresh or sign in again to verify your owner account.' : 'This account does not have access to the business dashboard. You can still request a service.'}</p>
-    <div className="modal-actions"><a className="secondary" href="?book">Request a service</a><button className="primary" onClick={()=>supabase.auth.signOut()}>Sign out</button></div>
+    <div className="modal-actions" style={{flexWrap:"wrap"}}><a className="secondary" href="?account">My account</a><a className="secondary" href="?book">Request a service</a><button className="primary" onClick={()=>supabase.auth.signOut()}>Sign out</button></div>
   </div></div>;
   return <App key={userId+':'+(workCardResult?.sequence||0)} workCardResult={workCardResult} onWorkCardRemoved={result=>setWorkCardResult(current=>({...result,sequence:(current?.sequence||0)+1}))} onSignOut={() => supabase.auth.signOut()} />;
 }
@@ -1399,6 +1399,60 @@ function CustomerApprovalModal({job,onClose,onSaved,linkOnly=false}){
     {error&&<p role="alert" className="form-error">{error}</p>}<div className="modal-actions"><button type="button" className="secondary" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="primary" disabled={!ready||!choice||busy}>{busy?'Saving…':linkOnly?'Confirm & continue':'Confirm & approve'}</button></div></form></div>;
 }
 
+
+function CustomerAccountLink({customer}) {
+  const [link,setLink]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [loadError,setLoadError]=useState('');
+  const [email,setEmail]=useState(customer.email||'');
+  const [verified,setVerified]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const [error,setError]=useState('');
+  const [refresh,setRefresh]=useState(0);
+  useEffect(()=>{
+    let active=true;
+    setLoading(true);setLoadError('');
+    supabase.from('business_customer_account_links').select('linked_email,linked_at').eq('business_customer_id',customer.id).maybeSingle().then(({data,error})=>{
+      if(!active)return;
+      if(error){setLink(null);setLoadError('Could not check the account link. Please try again.');}
+      else setLink(data||null);
+      setLoading(false);
+    }).catch(()=>{if(active){setLink(null);setLoadError('Could not check the account link. Please try again.');setLoading(false);}});
+    return()=>{active=false;};
+  },[customer.id,refresh]);
+  const change=async(unlink)=>{
+    if(busy||loading||loadError)return;
+    if(unlink&&!window.confirm('Unlink this customer account? They will no longer be able to view this customer record and its bookings. The work cards and financial records will remain.'))return;
+    if(!unlink&&(!email.trim()||!verified))return;
+    setBusy(true);setError('');setNotice('');
+    try {
+      const result=unlink
+        ? await supabase.rpc('unlink_customer_account',{p_customer_id:customer.id})
+        : await supabase.rpc('link_customer_account',{p_customer_id:customer.id,p_email:email.trim()});
+      if(result.error)throw result.error;
+      if(result.data?.success!==true)throw new Error('The account link could not be updated.');
+      setVerified(false);setLoading(true);setRefresh(v=>v+1);
+      setNotice(unlink?'Account unlinked. Customer and work card records were kept.':'Customer account linked.');
+    }catch(e){setError(e.message||'Could not update the customer account.');}
+    finally{setBusy(false);}
+  };
+  return <section style={{marginTop:20}}>
+    <div className="section-head"><div><h2>Customer account</h2><p>Control access to this customer's booking history.</p></div></div>
+    <div className="proposal-review">
+      {loading?<p>Checking account link…</p>:loadError?<><p role="alert">{loadError}</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Retry</button></>:link?<><strong>Linked account</strong><p style={{overflowWrap:'anywhere'}}>{link.linked_email}</p><p>This account can view the customer's linked bookings and balances.</p><button type="button" className="secondary" disabled={busy} onClick={()=>change(true)}>{busy?'Unlinking…':'Unlink account'}</button></>:
+      <form onSubmit={e=>{e.preventDefault();change(false);}}>
+        <strong>No account linked</strong>
+        <p>Only link a confirmed customer account after verifying that the account belongs to this customer. Linking grants access to their booking history.</p>
+        <label className="payment-input-label">Customer account email<input type="email" autoComplete="off" required value={email} onChange={e=>{setEmail(e.target.value);setVerified(false);}} placeholder="Email used to sign in"/></label>
+        <label style={{display:'flex',alignItems:'flex-start',gap:9,margin:'12px 0',fontSize:13,lineHeight:1.5}}><input type="checkbox" style={{marginTop:3,accentColor:'#476b50',width:18,height:18,flexShrink:0}} checked={verified} onChange={e=>setVerified(e.target.checked)}/>I verified that this account belongs to this customer.</label>
+        <button className="primary" disabled={busy||!verified||!email.trim()} type="submit">{busy?'Linking…':'Link account'}</button>
+      </form>}
+      {notice&&<p role="status">{notice}</p>}{error&&<p className="recovery-error" role="alert">{error}</p>}
+    </div>
+  </section>;
+}
+
 function CustomersPage({ jobs, loading, onView, selected, setSelected, onNewBooking }) {
   const [search,setSearch]=useState('');
   const [records,setRecords]=useState([]);
@@ -1455,7 +1509,7 @@ function CustomersPage({ jobs, loading, onView, selected, setSelected, onNewBook
     </div>
     <div className="section-head"><h2>Contact information</h2><button type="button" className="text-button" onClick={()=>beginEdit(customer)}>Edit customer</button></div><p>Preferred contact: {customer.contact_preferences?.join(', ') || 'Not specified'}</p>
     <div className="payment-list">{[...customer.phones].map(p=><div className="payment-row" key={'p'+p}><span className="payment-row-main"><strong>{p}</strong><small>Phone</small></span><a href={'tel:'+p}>Call</a><a href={'sms:'+p}>Text</a></div>)}{[...customer.emails].map(e=><div className="payment-row" key={'e'+e}><span className="payment-row-main"><strong>{e}</strong><small>Email</small></span><a href={'mailto:'+e}>Email</a></div>)}{[...customer.addresses].map(a=><div className="payment-row" key={'a'+a}><span className="payment-row-main"><strong>{a}</strong><small>Service address</small></span></div>)}</div>
-    <div className="section-head"><h2>Private notes</h2></div><p style={{whiteSpace:"pre-wrap"}}>{customer.notes || "No notes yet."}</p><div className="section-head"><div><h2>Booking history</h2><p>Tap any work card to view its details.</p></div></div>
+    <CustomerAccountLink key={customer.id} customer={customer}/><div className="section-head"><h2>Private notes</h2></div><p style={{whiteSpace:"pre-wrap"}}>{customer.notes || "No notes yet."}</p><div className="section-head"><div><h2>Booking history</h2><p>Tap any work card to view its details.</p></div></div>
     <div className="payment-list">{customer.jobs.map(j=><button type="button" className="payment-row" key={j.id} onClick={()=>onView(j.id)}><span className="payment-row-main"><strong>{j.service}</strong><small>{j.rawDate || j.date} · {j.archivedAt?'Archived · ':''}{j.status}</small></span><span className="calendar-open">Details ›</span></button>)}</div>
   </>;
   return <><PageHeading eyebrow="CUSTOMER DIRECTORY" title="Customers" desc="Find your customers and their booking history in one place."/>
@@ -2157,6 +2211,131 @@ function BookingModal({onClose, onSave, customerProfile, services = defaultServi
 }
 
 
+
+function CustomerAccountLogin(){
+  const [email,setEmail]=useState('');
+  const [password,setPassword]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const signIn=async e=>{
+    e.preventDefault();if(busy)return;
+    setBusy(true);setError('');
+    try{
+      const {error}=await supabase.auth.signInWithPassword({email:email.trim(),password});
+      if(error)throw error;
+      setPassword('');
+    }catch{setError('Could not sign in. Check your email and password, or contact Dusty for help.');}
+    finally{setBusy(false);}
+  };
+  return <form className="customer-form" onSubmit={signIn}>
+    <div className="customer-form-heading"><div><h2>Sign in to your account</h2><p>View your appointments and booking history.</p></div></div>
+    <label>Email address<input type="email" autoComplete="username" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></label>
+    <label>Password<input type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="Your password"/></label>
+    {error&&<p role="alert" className="recovery-error">{error}</p>}
+    <button className="primary customer-submit" type="submit" disabled={busy}>{busy?'Signing in…':'Sign in'}</button>
+    <p className="customer-disclaimer">Need help signing in? Contact Dusty. You can always <a href="?book">request a service without an account</a>.</p>
+  </form>;
+}
+
+function CustomerPortalBooking({booking}){
+  const status=String(booking.status||'pending').trim().toLowerCase();
+  const labels={pending:'Needs approval','needs approval':'Needs approval',approved:'Confirmed','awaiting customer':'Awaiting your response',completed:'Completed',declined:'Declined',canceled:'Canceled',cancelled:'Canceled'};
+  const money=n=>Number(n||0).toLocaleString('en-US',{style:'currency',currency:'USD'});
+  const billable=['approved','completed'].includes(status);
+  const price=Math.max(0,Number(booking.price)||0),paid=Math.max(0,Number(booking.amount_paid)||0);
+  const date=booking.date?new Date(String(booking.date)+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric',year:'numeric'}):'Date to be confirmed';
+  const length=Number(booking.duration);
+  const duration=Number.isFinite(length)&&length>0?length+' '+(length===1?'hour':'hours'):'To be confirmed';
+  return <div className="proposal-review" style={{margin:'12px 0'}}>
+    <div style={{display:'flex',flexWrap:'wrap',justifyContent:'space-between',alignItems:'baseline',gap:8}}><strong style={{fontSize:15,overflowWrap:'anywhere'}}>{booking.service||'Service request'}</strong><span className="service-mode">{labels[status]||'In review'}</span></div>
+    <p><strong>{date}</strong>{booking.time?' · '+formatBookingTime(String(booking.time)):''}</p>
+    {booking.address&&<p style={{overflowWrap:'anywhere'}}>{booking.address}</p>}
+    <p>Duration: {duration}</p>
+    {billable?<div style={{borderTop:'1px solid #dce5dc',paddingTop:8}}><p><strong>Job total:</strong> {money(price)}</p><p><strong>Payments recorded:</strong> {money(paid)}</p><p><strong>Remaining balance:</strong> {money(Math.max(0,price-paid))}</p></div>:!['declined','canceled','cancelled'].includes(status)&&<p><strong>Estimated price:</strong> {price>0?money(price):'Quote required'}</p>}
+  </div>;
+}
+
+function CustomerAccount(){
+  const [session,setSession]=useState(null);
+  const [checking,setChecking]=useState(true);
+  const [access,setAccess]=useState(null);
+  const [refresh,setRefresh]=useState(0);
+  const [signOutError,setSignOutError]=useState('');
+  const [signingOut,setSigningOut]=useState(false);
+  const userId=session?.user?.id||null;
+  useEffect(()=>{
+    let mounted=true,authEventSeen=false;
+    const {data:{subscription}}=supabase.auth.onAuthStateChange((_event,next)=>{
+      if(!mounted)return;
+      authEventSeen=true;setSession(next);setChecking(false);
+    });
+    supabase.auth.getSession().then(({data,error})=>{
+      if(!mounted||authEventSeen)return;
+      if(!error)setSession(data.session);
+      setChecking(false);
+    }).catch(()=>{if(mounted&&!authEventSeen)setChecking(false);});
+    return()=>{mounted=false;subscription.unsubscribe();};
+  },[]);
+  useEffect(()=>{
+    let active=true;
+    if(!userId){setAccess(null);return;}
+    setAccess({userId,status:'loading'});
+    (async()=>{
+      try{
+        const owner=await supabase.rpc('is_owner');
+        if(owner.error)throw owner.error;
+        if(!active)return;
+        if(owner.data===true){setAccess({userId,status:'owner'});return;}
+        const result=await supabase.rpc('get_my_customer_portal');
+        if(result.error)throw result.error;
+        if(!Array.isArray(result.data?.customers)||!Array.isArray(result.data?.bookings))throw new Error('Invalid portal response');
+        if(active)setAccess({userId,status:'ready',data:result.data});
+      }catch{if(active)setAccess({userId,status:'error'});}
+    })();
+    return()=>{active=false;};
+  },[userId,refresh]);
+  useEffect(()=>{
+    if(!userId)return;
+    const reload=()=>{if(document.visibilityState==='visible')setRefresh(v=>v+1);};
+    window.addEventListener('focus',reload);document.addEventListener('visibilitychange',reload);
+    return()=>{window.removeEventListener('focus',reload);document.removeEventListener('visibilitychange',reload);};
+  },[userId]);
+  const signOut=async()=>{
+    setSigningOut(true);setSignOutError('');
+    try{const {error}=await supabase.auth.signOut();if(error)throw error;}
+    catch{setSignOutError('Could not sign out. Please try again.');}
+    finally{setSigningOut(false);}
+  };
+  const current=access?.userId===userId?access:null;
+  const data=current?.status==='ready'?current.data:null;
+  const historyStatuses=['completed','declined','cancelled','canceled'];
+  const past=booking=>historyStatuses.includes(String(booking.status||'').trim().toLowerCase());
+  const sorted=data?[...data.bookings].sort((a,b)=>String(a.date||'').localeCompare(String(b.date||''))||String(a.time||'').localeCompare(String(b.time||''))):[];
+  const activeBookings=sorted.filter(b=>!past(b)),pastBookings=sorted.filter(past).reverse();
+  return <div className="customer-page">
+    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><a className="secondary" href="?book" style={{textDecoration:'none',minHeight:42,whiteSpace:'nowrap'}}>Book a service</a></header>
+    <main className="customer-content">
+      <div className="customer-hero"><h1>My account</h1><p>Appointments and booking history in one place.</p></div>
+      {checking||(userId&&(!current||current.status==='loading'))?<div className="customer-success" role="status">Loading your account…</div>:
+      !session?<CustomerAccountLogin/>:
+      <div className="customer-form">
+        <div className="customer-form-heading"><div style={{minWidth:0}}><h2>{data?.customers?.[0]?.name?'Welcome, '+data.customers[0].name:'Your account'}</h2><p style={{overflowWrap:'anywhere'}}>{session.user.email}</p></div><button className="secondary" type="button" disabled={signingOut} onClick={signOut}>{signingOut?'Signing out…':'Sign out'}</button></div>
+        {signOutError&&<p role="alert" className="recovery-error">{signOutError}</p>}
+        {current?.status==='owner'?<><p>You are signed in as the business owner. Use your dashboard to manage bookings, or sign out to switch accounts.</p><a className="primary" href={window.location.pathname} style={{textDecoration:'none'}}>Owner dashboard</a></>:
+        current?.status==='error'?<><p role="alert">We couldn't load your account right now. Please try again.</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Try again</button></>:
+        data&&!data.customers.length?<div className="proposal-review"><strong>Your account is not linked yet</strong><p>Ask Dusty to connect your account to your customer record. You can still request a service without waiting.</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Check again</button></div>:
+        data?<><div className="section-head"><h2>Current bookings</h2><button type="button" className="text-button" onClick={()=>setRefresh(v=>v+1)}>Refresh</button></div>
+        {activeBookings.length?activeBookings.map(b=><CustomerPortalBooking key={b.id} booking={b}/>):<p>No current bookings.</p>}
+        <div className="section-head"><h2>Booking history</h2></div>
+        {pastBookings.length?pastBookings.map(b=><CustomerPortalBooking key={b.id} booking={b}/>):<p>No past bookings yet.</p>}
+        <p className="customer-disclaimer">Need to change an appointment or ask about a payment? Contact Dusty directly. New requests may take a little time to appear here.</p></>:null}
+        {current?.status!=='owner'&&<a href="?book" className="primary customer-submit" style={{textDecoration:'none',marginTop:14}}>Request a service <ChevronRight size={17}/></a>}
+      </div>}
+      <footer className="customer-footer">Dusty's Handy Services · Festus, Missouri and surrounding areas</footer>
+    </main>
+  </div>;
+}
+
 function CustomerBooking() {
   const [services, setServices] = useState(defaultServiceCatalog);
   useEffect(() => { let active = true; supabase.from('business_services').select('category,name,detail,typical').eq('active', true).order('sort_order').then(({data}) => { if (active && data?.length) setServices(data); }); return () => { active = false; }; }, []);
@@ -2235,7 +2414,7 @@ function CustomerBooking() {
     setSubmitted(true);
   };
   return <div className="customer-page">
-    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><span>BOOK A SERVICE</span></header>
+    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><a className="secondary" href="?account" style={{textDecoration:"none",minHeight:42,whiteSpace:"nowrap"}}>My account</a></header>
     <main className="customer-content">
       <div className="customer-hero"><div className="eyebrow">LOCAL HELP YOU CAN COUNT ON</div><h1>Let's get that project done.</h1><p>Tell us what you need, and we'll help get it on the schedule.</p></div>
       {submitted ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>Thanks, {form.customer}!</h2><p>Your request has been sent to Dusty's Handy Services. It is not confirmed yet; Dusty will review it and contact you to confirm availability and details.</p><button className="primary" onClick={() => setSubmitted(false)}>Back to booking form</button></div> :
@@ -2866,4 +3045,4 @@ function SharedAppointment(){
 
 const isRecoveryLink = window.location.hash.includes('type=recovery') || new URLSearchParams(window.location.search).get('type') === 'recovery' || new URLSearchParams(window.location.search).has('code');
 const isProposalLink = new URLSearchParams(window.location.search).has('proposal');
-createRoot(document.getElementById('root')).render(window.location.hash.startsWith('#appointment=') ? <SharedAppointment/> : window.location.hash.startsWith('#invoice=') ? <SharedInvoice/> : isRecoveryLink ? <PasswordRecovery/> : isProposalLink ? <CustomerProposal/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
+createRoot(document.getElementById('root')).render(window.location.hash.startsWith('#appointment=') ? <SharedAppointment/> : window.location.hash.startsWith('#invoice=') ? <SharedInvoice/> : isRecoveryLink ? <PasswordRecovery/> : isProposalLink ? <CustomerProposal/> : new URLSearchParams(window.location.search).has('account') ? <CustomerAccount/> : window.location.search.includes('book') ? <CustomerBooking/> : <AuthGate/>);
