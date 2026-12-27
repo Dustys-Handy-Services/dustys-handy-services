@@ -2460,7 +2460,7 @@ function CustomerAccount(){
   const selected=selectedBooking?.userId===userId?sorted.find(b=>b.id===selectedBooking.id):null;
   const openBooking=b=>setSelectedBooking({userId,id:b.id});
   return <div className="customer-page">
-    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><a className="secondary" href="?book" style={{textDecoration:'none',minHeight:42,whiteSpace:'nowrap'}}>Book a service</a></header>
+    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><a className="secondary" href="?account" style={{textDecoration:'none',minHeight:42,whiteSpace:'nowrap'}}>My account</a></header>
     <main className="customer-content">
       <div className="customer-hero"><h1>My account</h1><p>Appointments and booking history in one place.</p></div>
       {checking||(userId&&(!current||current.status==='loading'))?<div className="customer-success" role="status">Loading your account…</div>:
