@@ -225,12 +225,18 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
   const [bookingMessages, setBookingMessages] = useState([]);
   const [loadingMessages, setLoadingMessages] = useState(true);
   const [appointmentRequests,setAppointmentRequests]=useState([]);
+  const [communicationRefresh,setCommunicationRefresh]=useState(0);
+  useEffect(()=>{
+    const refreshCommunication=()=>{if(document.visibilityState==='visible')setCommunicationRefresh(v=>v+1);};
+    document.addEventListener('visibilitychange',refreshCommunication);
+    return()=>document.removeEventListener('visibilitychange',refreshCommunication);
+  },[]);
   const [requestError,setRequestError]=useState('');
   useEffect(()=>{
     let active=true;
     supabase.from('appointment_requests').select('*').order('created_at',{ascending:false}).then(({data,error})=>{if(active){setRequestError(error?'Could not load appointment requests. Refresh to try again.':'');if(!error)setAppointmentRequests(data||[]);}});
     return ()=>{active=false;};
-  },[page]);
+  },[page,communicationRefresh]);
   async function reviewAppointmentRequest(id,status){
     const {error}=await supabase.from('appointment_requests').update({status,resolved_at:status==='resolved'?new Date().toISOString():null}).eq('id',id);
     if(error){setRequestError('Could not update request. Please try again.');return;}
@@ -362,7 +368,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
     }
     loadBookingMessages();
     return () => { active = false; };
-  }, []);
+  }, [page,communicationRefresh]);
 
   useEffect(() => {
     let active = true;
@@ -648,6 +654,29 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
     setBookingMessages(current => [...current.map(item => item.id === original.id ? { ...item, status: 'replied' } : item), data].sort((a,b) => String(a.created_at).localeCompare(String(b.created_at))));
     if (!updateError) setNotice('Reply saved to the conversation.');
     setTimeout(() => setNotice(''), 3000);
+    return true;
+  }
+
+
+  async function replyToAppointmentRequest(request,text) {
+    const message=String(text||'').trim();
+    if(!message||message.length>3000)return false;
+    const {data:{user},error:userError}=await supabase.auth.getUser();
+    if(userError||!user||request.owner_id!==user.id){setNotice('Please sign in again before replying.');return false;}
+    const {data,error}=await supabase.from('booking_messages').insert({
+      booking_id:request.booking_id,
+      proposal_id:null,
+      owner_id:user.id,
+      sender:'owner',
+      message_type:'owner_reply',
+      message,
+      status:'replied'
+    }).select().single();
+    if(error){setNotice('Could not save the request reply. Please try again.');return false;}
+    setBookingMessages(current=>[...current,data].sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))));
+    if(request.status==='new')await reviewAppointmentRequest(request.id,'reviewed');
+    setNotice('Reply saved to the customer conversation. The booking is unchanged.');
+    setTimeout(()=>setNotice(''),3000);
     return true;
   }
 
@@ -975,7 +1004,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
         {page === 'Dashboard' && <Dashboard appointmentRequests={activeAppointmentRequests} jobs={activeJobs} pending={pending} today={today} loading={loadingBookings} messages={activeBookingMessages} inventoryItems={inventoryItems} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} materials={bookingMaterials} inventoryItems={inventoryItems} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses || loadingMaterials || loadingInventory}/>}
         {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} recordsLoading={loadingMaterials||loadingPayments||loadingTips||loadingExpenses} initialHistory={Boolean(workCardResult?.archived)} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onRemoveWorkCard={removeWorkCard} onRestoreWorkCard={restoreWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
-        {page === 'Messages' && <MessagesPage appointmentRequests={activeAppointmentRequests} requestError={requestError} onReviewRequest={reviewAppointmentRequest} onPropose={setProposalJob} messages={activeBookingMessages} jobs={activeJobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Messages' && <MessagesPage appointmentRequests={activeAppointmentRequests} requestError={requestError} onReviewRequest={reviewAppointmentRequest} onReplyRequest={replyToAppointmentRequest} onRefresh={()=>setCommunicationRefresh(v=>v+1)} onPropose={setProposalJob} messages={activeBookingMessages} jobs={activeJobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} recordsLoading={loadingMaterials||loadingPayments||loadingTips||loadingExpenses} onRemoveWorkCard={removeWorkCard} onRestoreWorkCard={restoreWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard} onNewBooking={c=>{setBookingCustomer(c);setShowForm(true);}}/>)}
         {page === 'Calendar' && <CalendarPage jobs={activeJobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -994,7 +1023,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
   </div>;
 }
 
-function MessagesPage({ appointmentRequests=[], requestError, onReviewRequest, onPropose, messages, jobs, loading, onReply, onView }) {
+function MessagesPage({ appointmentRequests=[], requestError, onReviewRequest, onReplyRequest, onRefresh, onPropose, messages, jobs, loading, onReply, onView }) {
   const [drafts, setDrafts] = useState({});
   const [sending, setSending] = useState('');
   const formatStamp = value => new Date(value).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
@@ -1005,15 +1034,15 @@ function MessagesPage({ appointmentRequests=[], requestError, onReviewRequest, o
     threads.get(key).push(item);
   });
   const threadList = Array.from(threads.entries()).map(([key, items]) => ({ key, items: items.sort((a,b) => String(a.created_at).localeCompare(String(b.created_at))) }))
-    .filter(thread => thread.items.some(item => item.sender === 'customer'))
+    .filter(thread => thread.items.some(item => item.sender === 'customer' || (item.sender==='owner'&&!item.proposal_id)))
     .sort((a,b) => String(b.items[b.items.length - 1].created_at).localeCompare(String(a.items[a.items.length - 1].created_at)));
   const [textReady,setTextReady]=useState({});
-  const send = async (item,job=null) => {
+  const send = async (item,job=null,isRequest=false) => {
     const message=(drafts[item.id]||'').trim();
     if(!message||sending)return;
     setSending(item.id);
     try {
-      const ok=await onReply(item,message);
+      const ok=await (isRequest?onReplyRequest(item,message):onReply(item,message));
       if(ok){
         setDrafts(current=>({...current,[item.id]:''}));
         if(job?.phone){
@@ -1026,22 +1055,45 @@ function MessagesPage({ appointmentRequests=[], requestError, onReviewRequest, o
   };
   return <>
     <PageHeading eyebrow="CUSTOMER COMMUNICATION" title="Messages" desc="Review customer feedback and keep proposal conversations together."/>
-    <section className="panel" style={{marginBottom:16}}><h3>Appointment requests</h3>{requestError&&<p role="alert">{requestError}</p>}{!appointmentRequests.length?<p>No appointment requests yet.</p>:appointmentRequests.map(request=>{const job=jobs.find(j=>j.id===request.booking_id);return <div className="proposal-review" key={request.id}><h3>{job?.customer||'Customer'} · {request.request_type==='reschedule'?'Rescheduling request':request.request_type==='cancellation'?'Cancellation request':'Customer message'}</h3><p>{formatStamp(request.created_at)} · {request.status}</p>{request.requested_date&&<p><strong>Preferred appointment:</strong> {formatBookingDate(request.requested_date)} · {formatBookingTime(request.requested_time)}</p>}<p style={{whiteSpace:'pre-wrap'}}>{request.message}</p><div className="modal-actions" style={{flexWrap:'wrap'}}><button className="secondary" disabled={!job} onClick={()=>onView(job.id)}>View booking</button>{request.request_type==='reschedule'&&job?.status==='Approved'&&request.status!=='resolved'&&<button className="primary" onClick={()=>onPropose(job)}>Propose new time</button>}{request.status==='new'&&<button className="secondary" onClick={()=>onReviewRequest(request.id,'reviewed')}>Mark reviewed</button>}{request.status!=='resolved'&&<button className="secondary" onClick={()=>onReviewRequest(request.id,'resolved')}>Mark resolved</button>}</div></div>;})}</section>
+    <section className="panel" style={{marginBottom:16}}>
+      <div className="panel-title"><div><h3>Appointment requests</h3><p>Changes are not applied automatically.</p></div><button className="text-button" type="button" onClick={onRefresh}>Refresh</button></div>
+      {requestError&&<p role="alert">{requestError}</p>}{!appointmentRequests.length?<p>No appointment requests yet.</p>:appointmentRequests.map(request=>{
+        const job=jobs.find(j=>j.id===request.booking_id);
+        const title=customerRequestLabel(request.request_type);
+        const canPropose=job&&request.status!=='resolved'&&((request.request_type==='reschedule'&&job.status==='Approved')||(['proposal','reschedule'].includes(request.request_type)&&['Needs approval','Awaiting customer approval','Awaiting customer'].includes(job.status)));
+        return <div className="proposal-review" key={request.id}>
+          <h3>{job?.customer||'Customer'} · {title}</h3>
+          <p>{formatStamp(request.created_at)} · {request.status}</p>
+          {request.requested_date&&<p><strong>Preferred appointment:</strong> {formatBookingDate(request.requested_date)} · {formatBookingTime(request.requested_time)}</p>}
+          <p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{request.message}</p>
+          <div className="modal-actions" style={{flexWrap:'wrap'}}>
+            <button className="secondary" disabled={!job} onClick={()=>onView(job.id)}>View booking</button>
+            {canPropose&&<button className="primary" onClick={()=>onPropose(job)}>{job.status==='Approved'?'Propose new time':'Create revised proposal'}</button>}
+            {request.status==='new'&&<button className="secondary" onClick={()=>onReviewRequest(request.id,'reviewed')}>Mark reviewed</button>}
+            {request.status!=='resolved'&&<button className="secondary" onClick={()=>onReviewRequest(request.id,'resolved')}>Mark resolved</button>}
+          </div>
+          {job&&<><label style={{display:'block',marginTop:12}}>Reply to customer<textarea rows="2" maxLength={3000} value={drafts[request.id]||''} onChange={e=>setDrafts(current=>({...current,[request.id]:e.target.value}))} placeholder="Let your customer know the next step…"/></label>
+          <div className="modal-actions" style={{flexWrap:'wrap'}}><button type="button" className="secondary" disabled={!!sending||!(drafts[request.id]||'').trim()} onClick={()=>send(request,null,true)}>{sending===request.id?'Saving…':'Save reply'}</button>{job.phone&&(!(job.contactPreferences||[]).length||job.contactPreferences.includes('Text message'))&&<button type="button" className="primary" disabled={!!sending||!(drafts[request.id]||'').trim()} onClick={()=>send(request,job,true)}>Save &amp; text customer</button>}</div>
+          {textReady[request.id]&&<p><a href={textReady[request.id]}>Open saved reply in Messages again</a> · SMS delivery not verified.</p>}</>}
+        </div>;
+      })}
+    </section>
     {loading ? <div className="empty">Loading customer messages…</div> : threadList.length ? <div className="payment-list">
       {threadList.map(thread => {
         const items = thread.items;
         const latestCustomerMessage = [...items].reverse().find(item => item.sender === 'customer');
-        const job = jobs.find(entry => entry.id === latestCustomerMessage.booking_id);
+        const anchor=latestCustomerMessage||items[items.length-1];
+        const job = jobs.find(entry => entry.id === anchor.booking_id);
         return <section className="panel" key={thread.key} style={{marginBottom:16}}>
-          <div className="panel-title"><div><h3>{job ? job.customer : 'Customer conversation'}</h3><p>{job ? job.service + ' · ' + (job.rawDate || job.date) : 'Booking details unavailable'} · {formatStamp(items[0].created_at)}</p></div><span className="service-mode">{latestCustomerMessage.status === 'new' ? 'New' : latestCustomerMessage.status === 'replied' ? 'Replied' : 'Reviewed'}</span></div>
+          <div className="panel-title"><div><h3>{job ? job.customer : 'Customer conversation'}</h3><p>{job ? job.service + ' · ' + (job.rawDate || job.date) : 'Booking details unavailable'} · {formatStamp(items[0].created_at)}</p></div><span className="service-mode">{!latestCustomerMessage?'Reply saved':latestCustomerMessage.status === 'new' ? 'New' : latestCustomerMessage.status === 'replied' ? 'Replied' : 'Reviewed'}</span></div>
           {items.map(item => <div className="proposal-review" key={item.id}><p><strong>{item.sender === 'owner' ? 'You' : 'Customer'} · {formatStamp(item.created_at)}</strong></p>{item.reason && <p><strong>Reason:</strong> {item.reason}</p>}<p>{item.message}</p></div>)}
-          <label>Reply to customer<textarea rows="3" maxLength="3000" value={drafts[latestCustomerMessage.id] || ''} onChange={event => setDrafts(current => ({ ...current, [latestCustomerMessage.id]: event.target.value }))} placeholder="Write a clear, helpful reply…"/></label>
+          {latestCustomerMessage?<><label>Reply to customer<textarea rows="3" maxLength="3000" value={drafts[latestCustomerMessage.id] || ''} onChange={event => setDrafts(current => ({ ...current, [latestCustomerMessage.id]: event.target.value }))} placeholder="Write a clear, helpful reply…"/></label>
           <p><small>Preferred contact: {(job?.contactPreferences||[]).join(', ')||'Not specified'}. {job?.phone?'Texting opens Messages; you must tap Send.':'No phone number available for texting.'}</small></p>
           <div className="modal-actions" style={{flexWrap:'wrap'}}><button type="button" className="secondary" onClick={() => job && onView(job.id)} disabled={!job}>View booking</button><button type="button" className="secondary" onClick={() => send(latestCustomerMessage)} disabled={!!sending || !(drafts[latestCustomerMessage.id] || '').trim()}>{sending === latestCustomerMessage.id ? 'Saving…' : 'Save reply'}</button>{job?.phone&&(!(job.contactPreferences||[]).length||(job.contactPreferences||[]).includes('Text message'))&&<button type="button" className="primary" onClick={()=>send(latestCustomerMessage,job)} disabled={!!sending||!(drafts[latestCustomerMessage.id]||'').trim()}>Save &amp; text customer</button>}</div>
-          {textReady[latestCustomerMessage.id]&&<p><a href={textReady[latestCustomerMessage.id]}>Open saved reply in Messages again</a> · Reply saved; SMS delivery not verified.</p>}
+          {textReady[latestCustomerMessage.id]&&<p><a href={textReady[latestCustomerMessage.id]}>Open saved reply in Messages again</a> · Reply saved; SMS delivery not verified.</p>}</>:<button type="button" className="secondary" disabled={!job} onClick={()=>job&&onView(job.id)}>View booking</button>}
         </section>;
       })}
-    </div> : <div className="empty"><MessageSquare size={24}/><strong>No customer messages yet</strong><span>Feedback and change requests from proposal links will appear here.</span></div>}
+    </div> : <div className="empty"><MessageSquare size={24}/><strong>No customer messages yet</strong><span>Messages from customer accounts and proposal conversations will appear here.</span></div>}
   </>;
 }
 
@@ -2237,25 +2289,117 @@ function CustomerAccountLogin(){
   </form>;
 }
 
-function CustomerPortalBooking({booking}){
-  const status=String(booking.status||'pending').trim().toLowerCase();
-  const labels={pending:'Needs approval','needs approval':'Needs approval',approved:'Confirmed','awaiting customer':'Awaiting your response',completed:'Completed',declined:'Declined',canceled:'Canceled',cancelled:'Canceled'};
+
+function customerRequestLabel(type){
+  return ({proposal:'Revised proposal request',reschedule:'Rescheduling request',cancellation:'Cancellation request',message:'Customer message'})[type]||'Appointment request';
+}
+
+function customerBookingStatus(booking){
+  return String(booking.status||'pending').trim().toLowerCase();
+}
+
+function CustomerPortalBooking({booking,onOpen}){
+  const status=customerBookingStatus(booking);
+  const labels={pending:'Needs approval','needs approval':'Needs approval',approved:'Confirmed','awaiting customer':'Awaiting your response','awaiting customer approval':'Awaiting your response',completed:'Completed',declined:'Declined',canceled:'Canceled',cancelled:'Canceled'};
   const money=n=>Number(n||0).toLocaleString('en-US',{style:'currency',currency:'USD'});
   const billable=['approved','completed'].includes(status);
   const price=Math.max(0,Number(booking.price)||0),paid=Math.max(0,Number(booking.amount_paid)||0);
   const date=booking.date?new Date(String(booking.date)+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric',year:'numeric'}):'Date to be confirmed';
   const length=Number(booking.duration);
   const duration=Number.isFinite(length)&&length>0?length+' '+(length===1?'hour':'hours'):'To be confirmed';
-  return <div className="proposal-review" style={{margin:'12px 0'}}>
-    <div style={{display:'flex',flexWrap:'wrap',justifyContent:'space-between',alignItems:'baseline',gap:8}}><strong style={{fontSize:15,overflowWrap:'anywhere'}}>{booking.service||'Service request'}</strong><span className="service-mode">{labels[status]||'In review'}</span></div>
-    <p><strong>{date}</strong>{booking.time?' · '+formatBookingTime(String(booking.time)):''}</p>
-    {booking.address&&<p style={{overflowWrap:'anywhere'}}>{booking.address}</p>}
-    <p>Duration: {duration}</p>
-    {billable?<div style={{borderTop:'1px solid #dce5dc',paddingTop:8}}><p><strong>Job total:</strong> {money(price)}</p><p><strong>Payments recorded:</strong> {money(paid)}</p><p><strong>Remaining balance:</strong> {money(Math.max(0,price-paid))}</p></div>:!['declined','canceled','cancelled'].includes(status)&&<p><strong>Estimated price:</strong> {price>0?money(price):'Quote required'}</p>}
-  </div>;
+  const line={display:'block',margin:'7px 0',fontSize:12,color:'#58675d',lineHeight:1.55,overflowWrap:'anywhere'};
+  const content=<>
+    <span style={{display:'flex',flexWrap:'wrap',justifyContent:'space-between',alignItems:'baseline',gap:8}}><strong style={{fontSize:15,overflowWrap:'anywhere'}}>{booking.service||'Service request'}</strong><span className="service-mode">{labels[status]||'In review'}</span></span>
+    <span style={line}><strong>{date}</strong>{booking.time?' · '+formatBookingTime(String(booking.time)):''}</span>
+    {booking.address&&<span style={line}>{booking.address}</span>}
+    <span style={line}>Duration: {duration}</span>
+    {billable?<span style={{display:'block',borderTop:'1px solid #dce5dc',paddingTop:5}}><span style={line}><strong>Job total:</strong> {money(price)}</span><span style={line}><strong>Payments recorded:</strong> {money(paid)}</span><span style={line}><strong>Remaining balance:</strong> {money(Math.max(0,price-paid))}</span></span>:!['declined','canceled','cancelled'].includes(status)&&<span style={line}><strong>Estimated price:</strong> {price>0?money(price):'Quote required'}</span>}
+    {onOpen&&<span style={{display:'flex',alignItems:'center',justifyContent:'flex-end',fontSize:13,fontWeight:700,color:'#31513d',marginTop:10}}>View details <ChevronRight size={17}/></span>}
+  </>;
+  return onOpen
+    ? <button type="button" className="proposal-review" onClick={onOpen} style={{display:'block',width:'100%',margin:'12px 0',font:'inherit',color:'#26372d',textAlign:'left',cursor:'pointer'}}>{content}</button>
+    : <div className="proposal-review" style={{margin:'12px 0'}}>{content}</div>;
+}
+
+function CustomerPortalBookingDetails({booking,onBack,refreshKey}){
+  const [activity,setActivity]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [activityError,setActivityError]=useState('');
+  const [reload,setReload]=useState(0);
+  const [mode,setMode]=useState('');
+  const [message,setMessage]=useState('');
+  const [date,setDate]=useState('');
+  const [time,setTime]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const [error,setError]=useState('');
+  const canChange=['pending','needs approval','approved','awaiting customer','awaiting customer approval'].includes(customerBookingStatus(booking));
+  const titles={proposal:'Request a revised proposal',reschedule:'Request a different date or time',cancellation:'Request cancellation',message:'Message Dusty'};
+  const stamp=value=>new Date(value).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short',timeZone:'America/Chicago'});
+  const businessDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+  const datePart=part=>businessDate.find(p=>p.type===part)?.value;
+  const minDate=[datePart('year'),datePart('month'),datePart('day')].join('-');
+  useEffect(()=>{
+    let active=true;
+    setLoading(true);setActivityError('');setActivity(null);
+    supabase.rpc('get_my_customer_booking_activity',{p_booking_id:booking.id}).then(({data,error})=>{
+      if(!active)return;
+      if(error||!Array.isArray(data?.requests)||!Array.isArray(data?.messages))setActivityError('Could not load this booking’s messages and requests. Refresh to try again.');
+      else setActivity(data);
+      setLoading(false);
+    }).catch(()=>{if(active){setActivityError('Could not load this booking’s messages and requests. Refresh to try again.');setLoading(false);}});
+    return()=>{active=false;};
+  },[booking.id,refreshKey,reload]);
+  useEffect(()=>{if(!canChange&&mode&&mode!=='message')setMode('');},[canChange,mode]);
+  const choose=next=>{setMode(next);setMessage('');setDate('');setTime('');setError('');setNotice('');};
+  const submit=async e=>{
+    e.preventDefault();
+    if(busy||!activity||!mode||!message.trim()||(!canChange&&mode!=='message'))return;
+    setBusy(true);setError('');setNotice('');
+    try {
+      const result=await supabase.rpc('submit_my_customer_booking_request',{p_booking_id:booking.id,p_request_type:mode,p_message:message.trim(),p_requested_date:mode==='reschedule'?date:null,p_requested_time:mode==='reschedule'?time:null});
+      if(result.error||result.data?.success!==true){
+        const safe=['Please select a valid future appointment date and time.','Please enter a message of 1 to 3000 characters.','This booking cannot be changed. You can still send a message.','Booking access denied.'];
+        const serverMessage=result.error?.message;
+        throw new Error(safe.includes(serverMessage)?serverMessage:'Could not send your request. Please try again.');
+      }
+      setNotice(mode==='message'?'Your message has been sent to Dusty.':'Your request has been sent to Dusty. Your booking remains unchanged until Dusty confirms a change.');
+      setMode('');setMessage('');setDate('');setTime('');setReload(v=>v+1);
+    }catch(e){setError(e.message||'Could not send your request. Please try again.');}
+    finally{setBusy(false);}
+  };
+  return <section>
+    <div className="section-head"><button type="button" className="text-button" onClick={onBack} disabled={busy}>‹ Back to my bookings</button><button type="button" className="text-button" onClick={()=>setReload(v=>v+1)} disabled={busy||loading}>Refresh</button></div>
+    <h2 style={{fontSize:19,marginTop:14}}>Booking details</h2>
+    <CustomerPortalBooking booking={booking}/>
+    {notice&&<div className="proposal-review" role="status">{notice}</div>}
+    {loading?<p role="status">Loading messages and requests…</p>:activityError?<div role="alert" className="proposal-review"><p>{activityError}</p><button type="button" className="secondary" onClick={()=>setReload(v=>v+1)}>Try again</button></div>:activity&&<>
+      {!mode?<><div className="section-head"><h2>Manage this booking</h2></div>
+        <div style={{display:'grid',gap:9}}>
+          <button type="button" className="primary" onClick={()=>choose('message')}><MessageSquare size={17}/> Message Dusty</button>
+          {canChange&&<><button type="button" className="secondary" onClick={()=>choose('proposal')}><ClipboardList size={17}/> Request a revised proposal</button>
+          <button type="button" className="secondary" onClick={()=>choose('reschedule')}><CalendarDays size={17}/> Request a different date or time</button>
+          <button type="button" className="secondary" style={{color:'#974343'}} onClick={()=>choose('cancellation')}><X size={17}/> Request cancellation</button></>}
+        </div>
+        {canChange&&<p className="customer-disclaimer">Changes and cancellations require Dusty's approval.</p>}
+      </>:<form onSubmit={submit} className="proposal-review">
+        <h3 style={{marginTop:0}}>{titles[mode]}</h3>
+        {mode==='reschedule'&&<><label>Preferred date<input required type="date" min={minDate} value={date} onChange={e=>setDate(e.target.value)}/></label><label>Preferred start time<select required value={time} onChange={e=>setTime(e.target.value)}><option value="">Choose a time</option>{Array.from({length:41},(_,i)=>{const minutes=540+i*15;const value=String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');return <option key={value} value={value}>{formatBookingTime(value)}</option>;})}</select></label></>}
+        <label>{mode==='cancellation'?'Reason for cancellation':mode==='proposal'?'What would you like to change?':'Your message'}<textarea required maxLength={3000} rows={4} value={message} onChange={e=>setMessage(e.target.value)} placeholder={mode==='proposal'?'Describe any changes to the work, time or materials…':mode==='cancellation'?'Tell us why you need to cancel…':'Write your message…'}/></label>
+        {mode!=='message'&&<p>Your booking and balance remain unchanged until Dusty confirms a change.</p>}
+        {error&&<p className="recovery-error" role="alert">{error}</p>}
+        <div className="modal-actions" style={{flexWrap:'wrap'}}><button type="button" className="secondary" disabled={busy} onClick={()=>choose('')}>Back</button><button type="submit" className="primary" disabled={busy||!message.trim()}>{busy?'Sending…':mode==='message'?'Send message':'Send request'}</button></div>
+      </form>}
+      <div className="section-head"><h2>Requests</h2></div>
+      {activity.requests.length?activity.requests.map(request=><div className="proposal-review" key={request.id}><div style={{display:'flex',justifyContent:'space-between',flexWrap:'wrap',gap:6}}><strong>{customerRequestLabel(request.type)}</strong><span className="service-mode">{({new:'Waiting for Dusty',reviewed:'Reviewed',resolved:'Resolved'})[request.status]||'In review'}</span></div><p>{stamp(request.created_at)}</p>{request.date&&<p>Preferred time: {formatBookingDate(request.date)} · {formatBookingTime(request.time)}</p>}<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{request.message}</p></div>):<p>No requests yet.</p>}
+      <div className="section-head"><h2>Conversation</h2></div>
+      {activity.messages.length?activity.messages.map(item=><div className="proposal-review" key={item.id} style={{background:item.sender==='owner'?'#eef4ed':'#f5f7f5'}}><strong>{item.sender==='owner'?'Dusty':'You'}</strong><p>{stamp(item.created_at)}</p>{item.reason&&<p><strong>Reason:</strong> {item.reason}</p>}<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{item.message}</p></div>):<p>No messages yet.</p>}
+    </>}
+  </section>;
 }
 
 function CustomerAccount(){
+  const [selectedBooking,setSelectedBooking]=useState(null);
   const [session,setSession]=useState(null);
   const [checking,setChecking]=useState(true);
   const [access,setAccess]=useState(null);
@@ -2263,6 +2407,7 @@ function CustomerAccount(){
   const [signOutError,setSignOutError]=useState('');
   const [signingOut,setSigningOut]=useState(false);
   const userId=session?.user?.id||null;
+  useEffect(()=>{setSelectedBooking(null);},[userId]);
   useEffect(()=>{
     let mounted=true,authEventSeen=false;
     const {data:{subscription}}=supabase.auth.onAuthStateChange((_event,next)=>{
@@ -2279,7 +2424,7 @@ function CustomerAccount(){
   useEffect(()=>{
     let active=true;
     if(!userId){setAccess(null);return;}
-    setAccess({userId,status:'loading'});
+    setAccess(previous=>previous?.userId===userId&&previous.status==='ready'?{...previous,refreshing:true}:{userId,status:'loading'});
     (async()=>{
       try{
         const owner=await supabase.rpc('is_owner');
@@ -2312,6 +2457,8 @@ function CustomerAccount(){
   const past=booking=>historyStatuses.includes(String(booking.status||'').trim().toLowerCase());
   const sorted=data?[...data.bookings].sort((a,b)=>String(a.date||'').localeCompare(String(b.date||''))||String(a.time||'').localeCompare(String(b.time||''))):[];
   const activeBookings=sorted.filter(b=>!past(b)),pastBookings=sorted.filter(past).reverse();
+  const selected=selectedBooking?.userId===userId?sorted.find(b=>b.id===selectedBooking.id):null;
+  const openBooking=b=>setSelectedBooking({userId,id:b.id});
   return <div className="customer-page">
     <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><a className="secondary" href="?book" style={{textDecoration:'none',minHeight:42,whiteSpace:'nowrap'}}>Book a service</a></header>
     <main className="customer-content">
@@ -2324,11 +2471,13 @@ function CustomerAccount(){
         {current?.status==='owner'?<><p>You are signed in as the business owner. Use your dashboard to manage bookings, or sign out to switch accounts.</p><a className="primary" href={window.location.pathname} style={{textDecoration:'none'}}>Owner dashboard</a></>:
         current?.status==='error'?<><p role="alert">We couldn't load your account right now. Please try again.</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Try again</button></>:
         data&&!data.customers.length?<div className="proposal-review"><strong>Your account is not linked yet</strong><p>Ask Dusty to connect your account to your customer record. You can still request a service without waiting.</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Check again</button></div>:
-        data?<><div className="section-head"><h2>Current bookings</h2><button type="button" className="text-button" onClick={()=>setRefresh(v=>v+1)}>Refresh</button></div>
-        {activeBookings.length?activeBookings.map(b=><CustomerPortalBooking key={b.id} booking={b}/>):<p>No current bookings.</p>}
-        <div className="section-head"><h2>Booking history</h2></div>
-        {pastBookings.length?pastBookings.map(b=><CustomerPortalBooking key={b.id} booking={b}/>):<p>No past bookings yet.</p>}
-        <p className="customer-disclaimer">Need to change an appointment or ask about a payment? Contact Dusty directly. New requests may take a little time to appear here.</p></>:null}
+        data?<>{current.refreshing&&<p role="status">Refreshing your account…</p>}<div style={{display:current.refreshing?'none':'block'}}>{selected?
+          <CustomerPortalBookingDetails key={selected.id} booking={selected} onBack={()=>setSelectedBooking(null)} refreshKey={refresh}/>:
+          <><div className="section-head"><h2>Current bookings</h2><button type="button" className="text-button" onClick={()=>setRefresh(v=>v+1)}>Refresh</button></div>
+          {activeBookings.length?activeBookings.map(b=><CustomerPortalBooking key={b.id} booking={b} onOpen={()=>openBooking(b)}/>):<p>No current bookings.</p>}
+          <div className="section-head"><h2>Booking history</h2></div>
+          {pastBookings.length?pastBookings.map(b=><CustomerPortalBooking key={b.id} booking={b} onOpen={()=>openBooking(b)}/>):<p>No past bookings yet.</p>}
+          </>}</div></>:null}
         {current?.status!=='owner'&&<a href="?book" className="primary customer-submit" style={{textDecoration:'none',marginTop:14}}>Request a service <ChevronRight size={17}/></a>}
       </div>}
       <footer className="customer-footer">Dusty's Handy Services · Festus, Missouri and surrounding areas</footer>
