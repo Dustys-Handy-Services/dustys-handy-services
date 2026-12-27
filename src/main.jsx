@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users, Route, MessageSquare, Package, ScanLine, ChevronDown } from 'lucide-react';
+import { CalendarDays, ClipboardList, LayoutDashboard, Wrench, Plus, Clock3, MapPin, Check, X, Menu, ArrowUpRight, Phone, Mail, ChevronRight, CircleDollarSign, Settings, Hammer, CalendarCheck, Users, Route, MessageSquare, Package, ScanLine, ChevronDown, Trash2 } from 'lucide-react';
 import './styles.css';
 import { supabase } from './supabase';
 
@@ -37,7 +37,9 @@ function AuthGate() {
   const [session, setSession] = useState(null);
   const [checking, setChecking] = useState(true);
   const [access, setAccess] = useState(null);
+  const [workCardResult, setWorkCardResult] = useState(null);
   const userId = session?.user?.id || null;
+  useEffect(() => { setWorkCardResult(null); }, [userId]);
 
   useEffect(() => {
     let mounted = true;
@@ -78,7 +80,7 @@ function AuthGate() {
     <p>{access?.status === 'error' ? 'Please refresh or sign in again to verify your owner account.' : 'This account does not have access to the business dashboard. You can still request a service.'}</p>
     <div className="modal-actions"><a className="secondary" href="?book">Request a service</a><button className="primary" onClick={()=>supabase.auth.signOut()}>Sign out</button></div>
   </div></div>;
-  return <App onSignOut={() => supabase.auth.signOut()} />;
+  return <App key={workCardResult?.deleted_booking_id || userId} workCardResult={workCardResult} onWorkCardRemoved={setWorkCardResult} onSignOut={() => supabase.auth.signOut()} />;
 }
 
 function OwnerLogin() {
@@ -179,8 +181,9 @@ function mapDatabaseBooking(row) {
   };
 }
 
-function App({ onSignOut }) {
+function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
   const [page, setPage] = useState(() => {
+    if (workCardResult) return 'Bookings';
     try {
       const saved = sessionStorage.getItem('dustys-owner-page');
       return ['Dashboard','Bookings','Customers','Calendar','Messages','Business Overview','Payments','Mileage','Expenses','Inventory','Tips','Services','Settings'].includes(saved) ? saved : 'Dashboard';
@@ -195,10 +198,16 @@ function App({ onSignOut }) {
   const [approvalJob,setApprovalJob]=useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [businessMenuOpen, setBusinessMenuOpen] = useState(false);
-  const [notice, setNotice] = useState('');
+  const mutationNotice = workCardResult ? (workCardResult.replacement_booking_id ? 'Replacement created. Review the new work card before approving it.' : 'Work card deleted. Loading updated business records.') : '';
+  const [notice, setNotice] = useState(mutationNotice);
+  useEffect(() => {
+    if (!mutationNotice) return;
+    const timer = setTimeout(() => setNotice(current => current === mutationNotice ? '' : current), 7000);
+    return () => clearTimeout(timer);
+  }, [mutationNotice]);
   const [loadingBookings, setLoadingBookings] = useState(true);
   const [proposalJob, setProposalJob] = useState(null);
-  const [selectedBookingId, setSelectedBookingId] = useState(null);
+  const [selectedBookingId, setSelectedBookingId] = useState(workCardResult?.replacement_booking_id || null);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [customerWorkCard, setCustomerWorkCard] = useState(null);
   React.useLayoutEffect(() => {
@@ -729,6 +738,21 @@ function App({ onSignOut }) {
     { name: 'Settings', icon: Settings }
   ];
 
+  async function removeWorkCard(job, reason, details) {
+    const { data, error } = await supabase.rpc('remove_work_card', {
+      p_booking_id: job.id,
+      p_reason: reason,
+      p_details: String(details || '').trim() || null
+    });
+    if (error) throw new Error(error.message || 'The work card could not be removed.');
+    if (!data?.success || data.deleted_booking_id !== job.id || (reason === 'replacement') !== Boolean(data.replacement_booking_id)) {
+      throw new Error('Could not confirm the result. Refresh your bookings and check the deletion history before trying again.');
+    }
+    // Remount the owner view to reload bookings, messages, payments, tips, expenses,
+    // materials and inventory from the database after the atomic operation commits.
+    onWorkCardRemoved(data);
+  }
+
   async function changeStatus(id, status, completedMiles) {
     const job=jobs.find(j=>j.id===id);
     if(status==='Approved' && job && !job.businessCustomerId){setApprovalJob(job);return false;}
@@ -935,9 +959,9 @@ function App({ onSignOut }) {
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard appointmentRequests={appointmentRequests} jobs={jobs} pending={pending} today={today} loading={loadingBookings} messages={bookingMessages} inventoryItems={inventoryItems} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} materials={bookingMaterials} inventoryItems={inventoryItems} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses || loadingMaterials || loadingInventory}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
+        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onRemoveWorkCard={removeWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/>}
         {page === 'Messages' && <MessagesPage appointmentRequests={appointmentRequests} requestError={requestError} onReviewRequest={reviewAppointmentRequest} onPropose={setProposalJob} messages={bookingMessages} jobs={jobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
-        {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard} onNewBooking={c=>{setBookingCustomer(c);setShowForm(true);}}/>)}
+        {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} onRemoveWorkCard={removeWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard} onNewBooking={c=>{setBookingCustomer(c);setShowForm(true);}}/>)}
         {page === 'Calendar' && <CalendarPage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
@@ -1284,8 +1308,9 @@ function CalendarPage({ jobs, loading, onView }) {
   </div>;
 }
 
-function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], payments = [], onSaveTip, onComplete, onNew, onAdjust, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
+function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBooking, onRemoveWorkCard, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], payments = [], onSaveTip, onComplete, onNew, onAdjust, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
+  const [showDeletedHistory, setShowDeletedHistory] = useState(false);
   useEffect(() => { if (initialFilter) setFilter(initialFilter); }, [initialFilter]);
   const filters = [
     { label: 'All', count: jobs.length, test: () => true },
@@ -1301,8 +1326,9 @@ function Bookings({jobs, loading, initialFilter, selectedBookingId, onSelectBook
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = jobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails job={selectedJob} onBack={() => onSelectBooking(null)} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose} inventoryItems={inventoryItems} materials={materials} onAddMaterial={onAddMaterial} onChangeMaterial={onChangeMaterial}/>;
-  return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
+  if (selectedJob) return <BookingDetails key={selectedJob.id} job={selectedJob} onBack={() => onSelectBooking(null)} onRemoveWorkCard={onRemoveWorkCard} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose} inventoryItems={inventoryItems} materials={materials} onAddMaterial={onAddMaterial} onChangeMaterial={onChangeMaterial}/>;
+  if (showDeletedHistory) return <DeletedWorkCardHistory jobs={jobs} onBack={()=>setShowDeletedHistory(false)} onView={id=>{setShowDeletedHistory(false);onSelectBooking(id);}}/>;
+  return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div style={{display:'flex',justifyContent:'flex-end',marginBottom:12}}><button type="button" className="secondary" onClick={()=>setShowDeletedHistory(true)}><ClipboardList size={16}/> Deleted work cards</button></div><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
 
 
@@ -1484,8 +1510,9 @@ function AppointmentSharing({job}){
   </section>;
 }
 
-function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
+function BookingDetails({job, onBack, backLabel='Back to bookings', onRemoveWorkCard, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial}) {
   const [showInvoice, setShowInvoice] = useState(false);
+  const [showRemoval, setShowRemoval] = useState(false);
   const [invoiceBusy,setInvoiceBusy]=useState(false);
   const [invoiceNotice,setInvoiceNotice]=useState('');
   const manageInvoice=async(action)=>{
@@ -1738,7 +1765,102 @@ function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, on
       <section className="panel details-panel details-wide"><h3>Job details</h3><p className="details-notes">{job.notes ? renderNotesWithLinks(job.notes) : 'No additional job details provided.'}</p>{job.photoUrls?.length > 0 && <div className="details-photos">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View attached photo {index+1}</a>)}</div>}</section>
     </div>
     <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised proposal</button>}{job.status === 'Approved' && <button className="secondary" onClick={()=>onPropose(job)}>Reschedule appointment</button>}{job.status === 'Approved' && !showCompletionMessage && <button className="primary" onClick={openCompletion}><Check size={16}/> Mark job completed</button>}</div>{showCompletionMessage && <div className="completion-message-panel"><h3>Thank the customer</h3><p>Confirm the business mileage and personalize the text before opening Messages.</p><label className="payment-input-label">Total business miles actually driven<input type="number" inputMode="decimal" min="0" max="1000000" step="0.01" value={completionMiles} onChange={event=>setCompletionMiles(event.target.value)} placeholder="Optional if no estimate"/></label><small className="payment-help">{job.businessMiles > 0 ? 'Previously recorded mileage is prefilled. Correct it if needed.' : savedRoundTrip != null ? 'Your saved round-trip estimate is prefilled. Adjust it to match your actual travel, or enter 0 if no miles were driven.' : 'Enter actual mileage if applicable, or leave blank if none is recorded.'}</small><textarea rows="5" value={completionMessage} onChange={event => setCompletionMessage(event.target.value)}/><div className="details-action-buttons"><button className="secondary" disabled={savingCompletion} onClick={() => setShowCompletionMessage(false)}>Cancel</button><button className="primary" disabled={savingCompletion || (completionMiles === '' ? savedRoundTrip != null || job.businessMiles > 0 : !validMileage(completionMiles))} onClick={finishCompletion}><Check size={16}/>{savingCompletion ? 'Saving…' : 'Mark completed & open text'}</button></div><small>Messages will open with this text ready. You’ll review it and tap Send.</small></div>}</div>
+    {onRemoveWorkCard && <div style={{display:'flex',justifyContent:'flex-end',marginTop:16,paddingTop:12,borderTop:'1px solid #e8ece8'}}><button type="button" className="secondary" style={{color:'#9f3535',background:'#f9eeee'}} onClick={()=>setShowRemoval(true)}><Trash2 size={16}/> Delete work card</button></div>}
+    {showRemoval && <RemoveWorkCardModal job={job} onClose={()=>setShowRemoval(false)} onConfirm={(reason,details)=>onRemoveWorkCard(job,reason,details)}/>}
   </div>;
+}
+
+const workCardRemovalReasons = [
+  { value:'error', label:'Created in error' },
+  { value:'replacement', label:'New booking to be created' },
+  { value:'test', label:'Test booking' },
+  { value:'other', label:'Other' }
+];
+
+function workCardRemovalLabel(reason) {
+  return workCardRemovalReasons.find(entry=>entry.value===reason)?.label || 'Reason not recorded';
+}
+
+function RemoveWorkCardModal({job,onClose,onConfirm}) {
+  const [reason,setReason]=useState('');
+  const [details,setDetails]=useState('');
+  const [confirmed,setConfirmed]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const requestInFlight=useRef(false);
+  const replacement=reason==='replacement';
+  const valid=workCardRemovalReasons.some(entry=>entry.value===reason) && (reason!=='other'||details.trim().length>0) && confirmed;
+  const submit=async event=>{
+    event.preventDefault();
+    if(requestInFlight.current||!valid)return;
+    requestInFlight.current=true;setBusy(true);setError('');
+    try {
+      await onConfirm(reason,details.trim());
+    } catch (err) {
+      requestInFlight.current=false;setBusy(false);
+      setError(err?.message||'Could not confirm the operation. Check your work cards and deletion history before retrying.');
+    }
+  };
+  return <div className="modal-backdrop" onMouseDown={event=>{if(!busy&&event.target===event.currentTarget)onClose();}}>
+    <form className="modal" role="dialog" aria-modal="true" aria-labelledby="remove-work-card-title" onSubmit={submit}>
+      <div className="modal-head"><div><h2 id="remove-work-card-title">{replacement?'Replace work card':'Delete work card'}</h2><p style={{margin:'6px 0 0',fontSize:13}}>{job.customer} · {job.service}</p></div><button type="button" className="icon-button" aria-label="Close" disabled={busy} onClick={onClose}><X/></button></div>
+      <label>Reason (required)<select required value={reason} disabled={busy} onChange={event=>{setReason(event.target.value);setConfirmed(false);setError('');}}><option value="">Choose a reason</option>{workCardRemovalReasons.map(entry=><option key={entry.value} value={entry.value}>{entry.label}</option>)}</select></label>
+      <label>{reason==='other'?'Explain your reason (required)':'Additional notes (optional)'}<textarea rows="3" maxLength={2000} required={reason==='other'} value={details} disabled={busy} onChange={event=>setDetails(event.target.value)} placeholder={reason==='other'?'Why is this work card being deleted?':'Add any useful details for your history.'}/></label>
+      {reason&&<>
+        <div style={{background:replacement?'#eef4ef':'#fff3ee',border:'1px solid '+(replacement?'#dce6dc':'#ecd4c9'),borderRadius:8,padding:12,marginBottom:14,fontSize:13,lineHeight:1.5}}>
+          {replacement?<><strong>A fresh card will be created.</strong><p style={{margin:'5px 0 0'}}>Job details, photos, payments, tips, expenses, materials and mileage transfer. Inventory stays unchanged. Old appointment and invoice links and proposals become unavailable. The new card needs approval.</p></>:<><strong>This permanently removes the work card.</strong><p style={{margin:'5px 0 0'}}>Associated payments, tips, expenses, materials, mileage, proposals and messages will be removed, stock used from inventory will be restored, and old customer links will stop working. This does not issue any refunds or send a customer message.</p></>}
+          <p style={{margin:'8px 0 0'}}>The customer profile and a private deletion history entry are kept.</p>
+        </div>
+        <label style={{display:'flex',alignItems:'flex-start',gap:10,fontSize:12,lineHeight:1.4}}><input required type="checkbox" checked={confirmed} disabled={busy} onChange={event=>setConfirmed(event.target.checked)} style={{width:20,height:20,flex:'0 0 20px',margin:0}}/><span>{replacement?'I understand the original card and old links will be removed.':'I understand this removes the associated business records and cannot be undone here.'}</span></label>
+      </>}
+      {error&&<p role="alert" style={{color:'#a12d2d',fontSize:13,overflowWrap:'anywhere'}}>{error}</p>}
+      <div className="modal-actions"><button type="button" className="secondary" onClick={onClose} disabled={busy}>Cancel</button><button type="submit" className="primary" style={replacement?undefined:{background:'#9f3535'}} disabled={busy||!valid}>{busy?'Saving…':replacement?'Create replacement':'Delete work card'}</button></div>
+    </form>
+  </div>;
+}
+
+function DeletedWorkCardHistory({jobs,onBack,onView}) {
+  const [records,setRecords]=useState([]);
+  const [page,setPage]=useState(0);
+  const [more,setMore]=useState(false);
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState('');
+  const [retry,setRetry]=useState(0);
+  const pageSize=25;
+  useEffect(()=>{
+    let active=true;
+    setLoading(true);setError('');
+    supabase.from('work_card_deletion_history')
+      .select('id,booking_id,replacement_booking_id,customer_name,service,booking_date,reason,reason_details,summary,deleted_at')
+      .order('deleted_at',{ascending:false}).order('id',{ascending:false})
+      .range(page*pageSize,(page+1)*pageSize)
+      .then(({data,error})=>{
+        if(!active)return;
+        if(error){setError('Could not load deletion history. Please try again.');setRecords([]);setMore(false);}
+        else {setRecords((data||[]).slice(0,pageSize));setMore((data||[]).length>pageSize);}
+        setLoading(false);
+      }).catch(()=>{if(active){setError('Could not load deletion history. Please try again.');setLoading(false);}});
+    return ()=>{active=false;};
+  },[page,retry]);
+  const money=value=>Number(value||0).toLocaleString('en-US',{style:'currency',currency:'USD'});
+  return <>
+    <button type="button" className="text-button back-to-bookings" onClick={onBack}>‹ Back to bookings</button>
+    <PageHeading eyebrow="PRIVATE BUSINESS RECORDS" title="Deleted work cards" desc="View why cards were deleted or replaced and the recorded totals at the time."/>
+    {loading?<div className="empty">Loading history…</div>:error?<div className="empty" role="alert">{error}<button type="button" className="secondary" onClick={()=>setRetry(n=>n+1)}>Try again</button></div>:records.length?records.map(record=>{
+      const replacement=Boolean(record.replacement_booking_id);
+      const canView=replacement&&jobs.some(job=>job.id===record.replacement_booking_id);
+      const summary=record.summary||{};
+      return <section className="panel" key={record.id} style={{marginBottom:12,overflowWrap:'anywhere'}}>
+        <div className="panel-title" style={{alignItems:'flex-start',gap:10}}><div><h3>{record.customer_name||'Customer'} · {record.service||'Work card'}</h3><p>{record.booking_date?new Date(record.booking_date+'T12:00:00').toLocaleDateString():'No service date'}</p></div><span className={replacement?'status approved':'status declined'}>{replacement?'Replaced':'Deleted'}</span></div>
+        <p style={{fontSize:13,margin:'8px 0'}}><strong>{workCardRemovalLabel(record.reason)}</strong> · {record.deleted_at?new Date(record.deleted_at).toLocaleString():''}</p>
+        {record.reason_details&&<p style={{fontSize:13,whiteSpace:'pre-wrap'}}>{record.reason_details}</p>}
+        <div className="proposal-review"><p><strong>Job total:</strong> {money(summary.job_total)}</p><p><strong>Recorded payments:</strong> {money(summary.amount_paid)}</p><p><strong>Tips:</strong> {money(summary.tips)} · <strong>Expenses:</strong> {money(summary.expenses)}</p><p><strong>Material charges:</strong> {money(summary.material_charges)} · <strong>Mileage:</strong> {Number(summary.business_miles||0).toLocaleString()} mi</p></div>
+        {canView&&<button type="button" className="secondary" onClick={()=>onView(record.replacement_booking_id)}>View replacement work card <ChevronRight size={16}/></button>}
+        {replacement&&!canView&&<small className="payment-help">Replacement work card is not currently available.</small>}
+      </section>;
+    }):<div className="empty"><ClipboardList size={24}/><strong>No deleted work cards</strong><span>Deleted or replaced cards will appear here.</span></div>}
+    {(page>0||more)&&<div className="modal-actions" style={{justifyContent:'space-between',alignItems:'center'}}><button type="button" className="secondary" disabled={loading||page===0} onClick={()=>setPage(p=>p-1)}>Previous</button><small>Page {page+1}</small><button type="button" className="secondary" disabled={loading||!more} onClick={()=>setPage(p=>p+1)}>Next</button></div>}
+  </>;
 }
 
 function Empty() { return <div className="empty"><CalendarDays size={24}/><strong>No bookings here yet</strong><span>New appointments will show up here.</span></div>; }
