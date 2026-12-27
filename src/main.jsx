@@ -115,6 +115,16 @@ function formatBookingTime(value) {
   return new Date(2000, 0, 1, hour, minute).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 }
 
+function validMileage(value) {
+  return String(value ?? '').trim() !== '' && Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 1000000;
+}
+function roundMileage(value) {
+  return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+}
+function estimatedRoundTrip(oneWay) {
+  return oneWay == null ? null : roundMileage(roundMileage(oneWay) * 2);
+}
+
 function mapDatabaseBooking(row) {
   return {
     id: row.id,
@@ -135,6 +145,8 @@ function mapDatabaseBooking(row) {
     price: Number(row.final_price ?? row.estimated_price ?? 0),
     amountPaid: Number(row.amount_paid || 0),
     businessMiles: Number(row.business_miles || 0),
+    mileageEstimateAvailable: Object.prototype.hasOwnProperty.call(row, 'estimated_one_way_miles'),
+    estimatedOneWayMiles: row.estimated_one_way_miles == null ? null : Number(row.estimated_one_way_miles),
     originalPrice: Number(row.estimated_price ?? 0),
     notes: row.notes,
     photoPaths: Array.isArray(row.photo_paths) ? row.photo_paths : [],
@@ -678,16 +690,21 @@ function App({ onSignOut }) {
     { name: 'Settings', icon: Settings }
   ];
 
-  async function changeStatus(id, status) {
+  async function changeStatus(id, status, completedMiles) {
     const job=jobs.find(j=>j.id===id);
     if(status==='Approved' && job && !job.businessCustomerId){setApprovalJob(job);return false;}
-    const { error } = await supabase.from('bookings').update({ status }).eq('id', id);
+    const changes = { status };
+    if (status === 'Completed' && completedMiles !== undefined) {
+      if (!validMileage(completedMiles)) { setNotice('Enter valid total business miles.'); return false; }
+      changes.business_miles = roundMileage(completedMiles);
+    }
+    const { error } = await supabase.from('bookings').update(changes).eq('id', id).select('id').single();
     if (error) {
       setNotice('We could not update that booking. Please try again.');
       return false;
     }
-    setJobs(current => current.map(j => j.id === id ? { ...j, status } : j));
-    setNotice(status === 'Approved' ? 'Booking approved.' : status === 'Completed' ? 'Job marked as completed.' : 'Booking declined.');
+    setJobs(current => current.map(j => j.id === id ? { ...j, status, ...(changes.business_miles !== undefined ? {businessMiles: changes.business_miles} : {}) } : j));
+    setNotice(status === 'Approved' ? 'Booking approved.' : status === 'Completed' ? (changes.business_miles !== undefined ? 'Job completed and mileage recorded.' : 'Job marked as completed.') : 'Booking declined.');
     setTimeout(() => setNotice(''), 2600);
     return true;
   }
@@ -718,27 +735,35 @@ function App({ onSignOut }) {
     return true;
   }
 
-  async function updateMileage(id, miles) {
+  async function updateMileage(id, miles, mode = 'actual') {
     const job = jobs.find(item => item.id === id);
     if (!job) return false;
-    const value = Math.max(0, Number(miles) || 0);
-    const { error } = await supabase.from('bookings').update({ business_miles: value }).eq('id', id);
+    const estimate = mode === 'estimate';
+    const clearing = estimate && miles === null;
+    if (!clearing && (!validMileage(miles) || (estimate && Number(miles) > 500000))) {
+      setNotice('Enter a valid mileage amount.'); return false;
+    }
+    const value = clearing ? null : roundMileage(miles);
+    const changes = estimate ? { estimated_one_way_miles: value } : { business_miles: value };
+    const { error } = await supabase.from('bookings').update(changes).eq('id', id).select('id').single();
     if (error) { setNotice('We could not save those miles. Please try again.'); return false; }
-    setJobs(current => current.map(item => item.id === id ? { ...item, businessMiles: value } : item));
-    setNotice('Business mileage saved.');
+    setJobs(current => current.map(item => item.id === id ? { ...item, ...(estimate ? { estimatedOneWayMiles: value } : { businessMiles: value }) } : item));
+    setNotice(estimate ? (clearing ? 'Mileage estimate cleared.' : 'Round-trip mileage estimate saved.') : 'Business mileage saved.');
     setTimeout(() => setNotice(''), 2600);
     return true;
   }
 
-  async function completeBooking(id, message) {
+  async function completeBooking(id, message, completedMiles) {
     const job = jobs.find(item => item.id === id);
-    const saved = await changeStatus(id, 'Completed');
+    if (!job || job.status !== 'Approved') return false;
+    const saved = await changeStatus(id, 'Completed', completedMiles);
     if (saved && job && job.phone) {
       const phone = String(job.phone).replace(/[^+\d]/g, '');
       window.location.href = 'sms:' + phone + '?&body=' + encodeURIComponent(message);
     } else if (saved) {
       setNotice('Job marked completed. No customer phone number is saved for texting.');
     }
+    return saved;
   }
 
   function applyAdjustment(id, amount, reason) {
@@ -1434,8 +1459,31 @@ function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, on
   };
 
   const [showCompletionMessage, setShowCompletionMessage] = useState(false);
-  const [mileageInput, setMileageInput] = useState(String(job.businessMiles || 0));
+  const [mileageInput, setMileageInput] = useState(job.businessMiles ? String(job.businessMiles) : '');
+  const [oneWayInput, setOneWayInput] = useState(job.estimatedOneWayMiles == null ? '' : String(job.estimatedOneWayMiles));
   const [savingMileage, setSavingMileage] = useState(false);
+  const [completionMiles, setCompletionMiles] = useState('');
+  const [savingCompletion, setSavingCompletion] = useState(false);
+  const savedRoundTrip = estimatedRoundTrip(job.estimatedOneWayMiles);
+  const editingEstimate = job.mileageEstimateAvailable && job.status !== 'Completed';
+  const previewRoundTrip = validMileage(oneWayInput) && Number(oneWayInput) <= 500000 ? estimatedRoundTrip(oneWayInput) : null;
+  useEffect(() => {
+    setMileageInput(job.businessMiles ? String(job.businessMiles) : '');
+    setOneWayInput(job.estimatedOneWayMiles == null ? '' : String(job.estimatedOneWayMiles));
+  }, [job.id, job.businessMiles, job.estimatedOneWayMiles]);
+  const openCompletion = () => {
+    setCompletionMiles(job.businessMiles > 0 ? String(job.businessMiles) : savedRoundTrip != null ? String(savedRoundTrip) : '');
+    setShowCompletionMessage(true);
+  };
+  const finishCompletion = async () => {
+    if (savingCompletion || (completionMiles !== '' && !validMileage(completionMiles))) return;
+    if (completionMiles === '' && (savedRoundTrip != null || job.businessMiles > 0)) return;
+    setSavingCompletion(true);
+    try {
+      const ok = await onComplete(job.id, completionMessage, completionMiles === '' ? undefined : completionMiles);
+      if (ok) setShowCompletionMessage(false);
+    } finally { setSavingCompletion(false); }
+  };
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
   const [paymentMethod, setPaymentMethod] = useState('Cash');
@@ -1471,10 +1519,14 @@ function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, on
   const amountPaid = Math.min(Number(job.price || 0), Math.max(0, Number(job.amountPaid || 0)));
   const remaining = Math.max(0, Number(job.price || 0) - amountPaid);
   const paymentLabel = amountPaid <= 0 ? 'Unpaid' : remaining <= 0 ? 'Paid' : 'Partially paid';
-  const saveMileage = async () => {
+  const saveMileage = async (clear = false) => {
     setSavingMileage(true);
-    await onMileage(job.id, mileageInput);
-    setSavingMileage(false);
+    try {
+      const mode = editingEstimate ? 'estimate' : 'actual';
+      const value = clear ? null : editingEstimate ? oneWayInput : mileageInput;
+      const ok = await onMileage(job.id, value, mode);
+      if (ok && clear) setOneWayInput('');
+    } finally { setSavingMileage(false); }
   };
   const savePayment = async () => {
     setSavingPayment(true);
@@ -1558,11 +1610,21 @@ function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, on
             <a className="secondary" style={{textDecoration:'none'}} href={'https://maps.apple.com/directions?destination='+encodeURIComponent(String(job.address || '').trim())+'&mode=driving'} target="_blank" rel="noopener noreferrer"><MapPin size={15}/> Apple Maps</a>
             <a className="secondary" style={{textDecoration:'none'}} href={'https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(String(job.address || '').trim())+'&travelmode=driving'} target="_blank" rel="noopener noreferrer"><MapPin size={15}/> Google Maps</a>
           </div>
-          <small className="payment-help">Check the driving distance in Maps. Choose Home or another starting point if needed, then enter the total trip miles below.</small>
+          <small className="payment-help">Check the driving distance in Maps. Choose Home or another starting point if needed, then enter the mileage below.</small>
         </> : <small className="payment-help">Add a job address to look up driving directions.</small>}
-        <label className="payment-input-label">Total round-trip business miles<input type="number" min="0" step="0.1" value={mileageInput} onFocus={event => { if (event.target.value === '0') setMileageInput(''); }} onChange={event => setMileageInput(event.target.value)} placeholder="Example: 24"/></label>
-        <button className="primary payment-save" onClick={saveMileage} disabled={savingMileage}>{savingMileage ? 'Saving…' : 'Save mileage'}</button>
-        <small className="payment-help">Enter the total miles driven for this job, including the trip there and back. You can update it later.</small>
+        {editingEstimate ? <>
+          <label className="payment-input-label">Estimated one-way miles<input type="number" inputMode="decimal" min="0" max="500000" step="0.01" value={oneWayInput} onChange={event=>setOneWayInput(event.target.value)} placeholder="Example: 12.4"/></label>
+          <p><b>Estimated round trip</b><strong>{previewRoundTrip == null ? '—' : previewRoundTrip.toLocaleString('en-US',{maximumFractionDigits:2})+' mi'}</strong></p>
+          <p><b>Saved estimate</b><span>{savedRoundTrip == null ? 'Not saved' : savedRoundTrip.toLocaleString('en-US',{maximumFractionDigits:2})+' mi round trip'}</span></p>
+          <button className="primary payment-save" onClick={()=>saveMileage()} disabled={savingMileage || previewRoundTrip == null}>{savingMileage ? 'Saving…' : 'Save mileage estimate'}</button>
+          {savedRoundTrip != null && <button className="secondary" style={{marginTop:8}} disabled={savingMileage} onClick={()=>saveMileage(true)}>Clear estimate</button>}
+          <small className="payment-help">The estimate will be prefilled when you complete the job. Only confirmed business miles count toward mileage totals.</small>
+        </> : <>
+          {savedRoundTrip != null && <p><b>Original round-trip estimate</b><span>{savedRoundTrip.toLocaleString('en-US',{maximumFractionDigits:2})} mi</span></p>}
+          <label className="payment-input-label">Actual total business miles<input type="number" inputMode="decimal" min="0" max="1000000" step="0.01" value={mileageInput} onChange={event=>setMileageInput(event.target.value)} placeholder="Example: 24.8"/></label>
+          <button className="primary payment-save" onClick={()=>saveMileage()} disabled={savingMileage || !validMileage(mileageInput)}>{savingMileage ? 'Saving…' : 'Save mileage'}</button>
+          <small className="payment-help">Enter the total miles actually driven for this job, including the return trip if applicable. You can update it later.</small>
+        </>}
       </section>
       <section className="panel details-panel details-wide"><h3>Materials &amp; products</h3>
         <p className="payment-help">Record purchases for this job or use stock from inventory. Material cost is tracked as COGS; do not also enter the same purchase as a job expense. Charged items are added to the customer’s job total; included items are recorded without an extra charge.</p>
@@ -1619,7 +1681,7 @@ function BookingDetails({job, onBack, backLabel='Back to bookings', onStatus, on
       </section>
       <section className="panel details-panel details-wide"><h3>Job details</h3><p className="details-notes">{job.notes ? renderNotesWithLinks(job.notes) : 'No additional job details provided.'}</p>{job.photoUrls?.length > 0 && <div className="details-photos">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View attached photo {index+1}</a>)}</div>}</section>
     </div>
-    <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised offer</button>}{job.status === 'Approved' && <button className="secondary" onClick={()=>onPropose(job)}>Reschedule appointment</button>}{job.status === 'Approved' && !showCompletionMessage && <button className="primary" onClick={() => setShowCompletionMessage(true)}><Check size={16}/> Mark job completed</button>}</div>{showCompletionMessage && <div className="completion-message-panel"><h3>Thank the customer</h3><p>Review or personalize this text before opening Messages.</p><textarea rows="5" value={completionMessage} onChange={event => setCompletionMessage(event.target.value)}/><div className="details-action-buttons"><button className="secondary" onClick={() => setShowCompletionMessage(false)}>Cancel</button><button className="primary" onClick={() => onComplete(job.id, completionMessage)}><Check size={16}/> Mark completed &amp; open text</button></div><small>Messages will open with this text ready. You’ll review it and tap Send.</small></div>}</div>
+    <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised offer</button>}{job.status === 'Approved' && <button className="secondary" onClick={()=>onPropose(job)}>Reschedule appointment</button>}{job.status === 'Approved' && !showCompletionMessage && <button className="primary" onClick={openCompletion}><Check size={16}/> Mark job completed</button>}</div>{showCompletionMessage && <div className="completion-message-panel"><h3>Thank the customer</h3><p>Confirm the business mileage and personalize the text before opening Messages.</p><label className="payment-input-label">Total business miles actually driven<input type="number" inputMode="decimal" min="0" max="1000000" step="0.01" value={completionMiles} onChange={event=>setCompletionMiles(event.target.value)} placeholder="Optional if no estimate"/></label><small className="payment-help">{job.businessMiles > 0 ? 'Previously recorded mileage is prefilled. Correct it if needed.' : savedRoundTrip != null ? 'Your saved round-trip estimate is prefilled. Adjust it to match your actual travel, or enter 0 if no miles were driven.' : 'Enter actual mileage if applicable, or leave blank if none is recorded.'}</small><textarea rows="5" value={completionMessage} onChange={event => setCompletionMessage(event.target.value)}/><div className="details-action-buttons"><button className="secondary" disabled={savingCompletion} onClick={() => setShowCompletionMessage(false)}>Cancel</button><button className="primary" disabled={savingCompletion || (completionMiles === '' ? savedRoundTrip != null || job.businessMiles > 0 : !validMileage(completionMiles))} onClick={finishCompletion}><Check size={16}/>{savingCompletion ? 'Saving…' : 'Mark completed & open text'}</button></div><small>Messages will open with this text ready. You’ll review it and tap Send.</small></div>}</div>
   </div>;
 }
 
@@ -1677,7 +1739,7 @@ function MileagePage({ jobs, loading, onView }) {
         <span className="payment-row-balance"><strong>{formatMiles(Number(job.businessMiles || 0))} mi</strong><small>{job.address || 'Job address not listed'}</small></span>
         <span className="calendar-open">Details ›</span>
       </button>)}
-    </div> : <div className="empty"><Route size={24}/><strong>No mileage recorded yet</strong><span>Open a booking, enter its round-trip miles, and save.</span></div>}
+    </div> : <div className="empty"><Route size={24}/><strong>No mileage recorded yet</strong><span>Save a job’s one-way estimate and confirm the total miles when completing it.</span></div>}
   </>;
 }
 
