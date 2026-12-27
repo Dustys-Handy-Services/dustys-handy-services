@@ -466,11 +466,30 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
     if (userError || !user) { setNotice('Please sign in again before saving inventory.'); return false; }
     const payload = { owner_id:user.id, name:String(item.name || '').trim(), description:String(item.description || '').trim() || null, purchase_cost:Number(item.purchase_cost || 0), selling_price:Number(item.selling_price || 0), quantity_on_hand:Number(item.quantity_on_hand || 0), reorder_level:Number(item.reorder_level || 0), barcode:String(item.barcode || '').trim() || null, updated_at:new Date().toISOString() };
     if (!payload.name || [payload.purchase_cost,payload.selling_price,payload.quantity_on_hand,payload.reorder_level].some(value => !Number.isFinite(value) || value < 0)) { setNotice('Enter an item name and valid non-negative amounts.'); return false; }
+    for(const key of ['supplier_unit_cost','supplier_shipping_per_unit']){
+      if(Object.prototype.hasOwnProperty.call(item,key)){
+        const value=item[key];
+        if(value!==null&&(!Number.isFinite(Number(value))||Number(value)<0)){setNotice('Enter valid supplier pricing.');return false;}
+        payload[key]=value===null?null:Number(value);
+      }
+    }
     const query = item.id ? supabase.from('inventory_items').update(payload).eq('id',item.id).select().single() : supabase.from('inventory_items').insert(payload).select().single();
     const { data, error } = await query;
     if (error) { setNotice('We could not save that inventory item. Please try again.'); return false; }
     setInventoryItems(current => item.id ? current.map(entry => entry.id === data.id ? data : entry).sort((a,b) => a.name.localeCompare(b.name)) : [...current,data].sort((a,b) => a.name.localeCompare(b.name)));
     setNotice(item.id ? 'Inventory item updated.' : 'Inventory item added.'); setTimeout(() => setNotice(''),2600); return data;
+  }
+
+  async function updateInventoryPricing(id,pricing) {
+    const {data:{user}}=await supabase.auth.getUser();
+    if(!user)return false;
+    const payload={selling_price:pricing.selling_price,supplier_unit_cost:pricing.supplier_unit_cost,supplier_shipping_per_unit:pricing.supplier_shipping_per_unit,updated_at:new Date().toISOString()};
+    if(Object.values(pricing).some(v=>v!==null&&(!Number.isFinite(Number(v))||Number(v)<0)))return false;
+    // Supplier estimates and selling price are not stock purchases and must not overwrite weighted inventory cost.
+    const {data,error}=await supabase.from('inventory_items').update(payload).eq('id',id).eq('owner_id',user.id).eq('active',true).select().single();
+    if(error||!data)return false;
+    setInventoryItems(current=>current.map(item=>item.id===data.id?data:item));
+    return data;
   }
 
   async function recordInventoryPurchase(purchase) {
@@ -555,13 +574,15 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
     const item = inventoryItems.find(entry => entry.id === material.inventory_item_id);
     const quantity = Number(material.quantity);
     if (!material.inventory_item_id) {
-      const name = String(material.item_name || '').trim(), cost = Number(material.unit_cost), price = Number(material.unit_price);
+      const customerSupplied=material.source==='customer';
+      const name = String(material.item_name || '').trim(), cost = customerSupplied?0:Number(material.unit_cost), price = customerSupplied?0:Number(material.unit_price);
       if (!job || !name || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(cost) || cost < 0 || !Number.isFinite(price) || price < 0) { setNotice('Enter valid material details.'); return false; }
-      const charge = material.charge_customer ? Math.round(price * quantity * 100)/100 : 0;
+      const charge = !customerSupplied&&material.charge_customer ? Math.round(price * quantity * 100)/100 : 0;
       const {data:{user}} = await supabase.auth.getUser();
       if (!user) return false;
-      const {data:saved,error} = await supabase.from('booking_materials').insert({owner_id:user.id,booking_id:job.id,inventory_item_id:null,item_name:name,quantity,unit_cost:cost,unit_price:price,customer_charge:charge,notes:'Purchased for job'}).select().single();
+      const {data:saved,error} = await supabase.from('booking_materials').insert({owner_id:user.id,booking_id:job.id,inventory_item_id:null,item_name:name,quantity,unit_cost:cost,unit_price:price,customer_charge:charge,notes:customerSupplied?'Customer supplied':'Purchased for job'}).select().single();
       if (error) {setNotice('Could not save material: '+error.message);return false;}
+      if(customerSupplied){setBookingMaterials(current=>[saved,...current]);setNotice('Customer-supplied material recorded. No product charge or inventory movement.');return true;}
       const nextPrice = Number(job.price || 0)+charge;
       const {error:bookingError} = await supabase.from('bookings').update({final_price:nextPrice}).eq('id',job.id);
       if (bookingError) {await supabase.from('booking_materials').delete().eq('id',saved.id);setNotice('Could not update job total.');return false;}
@@ -598,7 +619,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
     const removing = action === 'remove';
     const nextQuantity = removing ? 0 : Number(changes.quantity);
     if (!removing && (!Number.isFinite(nextQuantity) || nextQuantity <= 0)) { setNotice('Enter a valid quantity greater than zero.'); return false; }
-    const nextCharge = removing || !changes.charge_customer ? 0 : Number(material.unit_price || 0) * nextQuantity;
+    const nextCharge = removing || material.notes==='Customer supplied' || !changes.charge_customer ? 0 : Number(material.unit_price || 0) * nextQuantity;
     const currentStock = Number(item?.quantity_on_hand || 0);
     const stockDelta = oldQuantity - nextQuantity;
     const nextStock = currentStock + stockDelta;
@@ -607,9 +628,9 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
     const originalRow = {...material};
     let materialResult;
     if (removing) materialResult = await supabase.from('booking_materials').delete().eq('id',materialId);
-    else materialResult = await supabase.from('booking_materials').update({quantity:nextQuantity,customer_charge:nextCharge,notes:nextCharge > 0 ? 'Charged to customer' : 'Used on job; no additional customer charge'}).eq('id',materialId).select().single();
+    else materialResult = await supabase.from('booking_materials').update({quantity:nextQuantity,customer_charge:nextCharge,notes:material.notes==='Customer supplied'?'Customer supplied':nextCharge > 0 ? 'Charged to customer' : 'Used on job; no additional customer charge'}).eq('id',materialId).select().single();
     if (materialResult.error) { setNotice('The material entry could not be changed. Please try again.'); return false; }
-    const {error: bookingError} = await supabase.from('bookings').update({final_price:nextPrice}).eq('id',job.id);
+    const {error: bookingError} = nextCharge===oldCharge?{error:null}:await supabase.from('bookings').update({final_price:nextPrice}).eq('id',job.id);
     if (bookingError) {
       if (removing) await supabase.from('booking_materials').insert(originalRow);
       else await supabase.from('booking_materials').update({quantity:oldQuantity,customer_charge:oldCharge,notes:originalRow.notes}).eq('id',materialId);
@@ -1011,7 +1032,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
-        {page === 'Equipment Catalog' && <EquipmentCatalogPage inventoryItems={inventoryItems} loadingInventory={loadingInventory} onSaveInventory={saveInventoryItem}/>}
+        {page === 'Equipment Catalog' && <EquipmentCatalogPage inventoryItems={inventoryItems} loadingInventory={loadingInventory} onSaveInventory={saveInventoryItem} onUpdateInventoryPricing={updateInventoryPricing}/>}
         {page === 'Inventory' && <InventoryPage items={inventoryItems} loading={loadingInventory} purchases={inventoryPurchases} loadingPurchases={loadingInventoryPurchases} adjustments={inventoryAdjustments} loadingAdjustments={loadingInventoryAdjustments} materials={bookingMaterials} loadingMaterials={loadingMaterials} jobs={jobs} onSave={saveInventoryItem} onRecordPurchase={recordInventoryPurchase} onRecordAdjustment={recordInventoryAdjustment}/>}
          {page === 'Tips' && <TipsPage tips={tips} jobs={jobs} loading={loadingTips} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Services' && <Services items={serviceItems} loading={loadingServices} onSave={saveService} onToggle={toggleService} onDelete={deleteService}/ >}
@@ -1763,9 +1784,9 @@ function ActiveBookingDetails({job, onBack, backLabel='Back to bookings', onRemo
   const materialChargePreview = chargeCustomer && selectedMaterialItem && materialQty > 0 ? Number(selectedMaterialItem.selling_price || 0) * materialQty : 0;
   const saveJobMaterial = async event => {
     event.preventDefault();
-    if ((materialSource === 'inventory' ? !materialItemId : !materialName.trim() || materialCost === '' || (chargeCustomer && materialPrice === '')) || !Number.isFinite(materialQty) || materialQty <= 0) return;
+    if ((materialSource === 'inventory' ? !materialItemId : !materialName.trim() || (materialSource==='purchase'&&(materialCost === '' || (chargeCustomer && materialPrice === '')))) || !Number.isFinite(materialQty) || materialQty <= 0) return;
     setSavingMaterial(true);
-    const saved = await onAddMaterial({booking_id:job.id,inventory_item_id:materialSource==='inventory'?materialItemId:null,item_name:materialName,unit_cost:materialCost,unit_price:materialPrice,quantity:materialQty,charge_customer:chargeCustomer});
+    const saved = await onAddMaterial({booking_id:job.id,inventory_item_id:materialSource==='inventory'?materialItemId:null,item_name:materialName,unit_cost:materialSource==='customer'?0:materialCost,unit_price:materialSource==='customer'?0:materialPrice,quantity:materialQty,charge_customer:materialSource==='customer'?false:chargeCustomer,source:materialSource});
     setSavingMaterial(false);
     if (saved) { setMaterialQuantity('1'); setMaterialItemId(''); setChargeCustomer(true); setMaterialName('');setMaterialCost('');setMaterialPrice(''); }
   };
@@ -1838,13 +1859,13 @@ function ActiveBookingDetails({job, onBack, backLabel='Back to bookings', onRemo
         </>}
       </section>
       <section className="panel details-panel details-wide"><h3>Materials &amp; products</h3>
-        <p className="payment-help">Record purchases for this job or use stock from inventory. Material cost is tracked as COGS; do not also enter the same purchase as a job expense. Charged items are added to the customer’s job total; included items are recorded without an extra charge.</p>
-        {jobMaterials.length > 0 && <div className="job-expense-history">{jobMaterials.map(item => <div key={item.id} className="job-material-entry"><p><span>{item.item_name} · Qty {Number(item.quantity)} · Cost ${((Number(item.unit_cost || 0) * Number(item.quantity || 0))).toFixed(2)} · {Number(item.customer_charge || 0) > 0 ? 'Charged' : 'Included'}</span><strong>${Number(item.customer_charge || 0).toFixed(2)}</strong></p>{editingMaterialId === item.id ? <div className="job-material-edit"><label className="payment-input-label">Quantity<input type="number" min="0.01" step="0.01" value={editMaterialQuantity} onChange={event => setEditMaterialQuantity(event.target.value)}/></label><label className="payment-input-label" style={{display:'flex',alignItems:'center',gap:10}}><input type="checkbox" checked={editMaterialCharge} onChange={event => setEditMaterialCharge(event.target.checked)} style={{width:18,height:18}}/> Charge customer at saved selling price</label><div className="details-contact-actions"><button className="primary payment-save" disabled={savingMaterialChange || !Number.isFinite(Number(editMaterialQuantity)) || Number(editMaterialQuantity) <= 0} onClick={async()=>{setSavingMaterialChange(true);const ok=await onChangeMaterial(item.id,'edit',{quantity:editMaterialQuantity,charge_customer:editMaterialCharge});setSavingMaterialChange(false);if(ok)setEditingMaterialId(null);}}>{savingMaterialChange?'Saving…':'Save changes'}</button><button className="secondary" onClick={()=>setEditingMaterialId(null)} disabled={savingMaterialChange}>Cancel</button></div></div> : <div className="details-contact-actions"><button className="secondary" onClick={()=>{setEditingMaterialId(item.id);setEditMaterialQuantity(String(item.quantity));setEditMaterialCharge(Number(item.customer_charge || 0)>0);}}>Edit</button><button className="secondary" onClick={async()=>{if(window.confirm('Remove this material from the job? Any customer charge will be removed and inventory stock restored if applicable.')){setSavingMaterialChange(true);await onChangeMaterial(item.id,'remove');setSavingMaterialChange(false);}}} disabled={savingMaterialChange}>Remove</button></div>}</div>)}</div>}
+        <p className="payment-help">Record purchases, use stock from inventory, or record customer-supplied items. Material cost is tracked as COGS; do not also enter the same purchase as a job expense. Charged items are added to the customer’s job total; included items are recorded without an extra charge.</p>
+        {jobMaterials.length > 0 && <div className="job-expense-history">{jobMaterials.map(item => <div key={item.id} className="job-material-entry"><p><span>{item.item_name} · Qty {Number(item.quantity)} · Cost ${((Number(item.unit_cost || 0) * Number(item.quantity || 0))).toFixed(2)} · {item.notes==='Customer supplied'?'Customer supplied':Number(item.customer_charge || 0) > 0 ? 'Charged' : 'Included'}</span><strong>${Number(item.customer_charge || 0).toFixed(2)}</strong></p>{editingMaterialId === item.id ? <div className="job-material-edit"><label className="payment-input-label">Quantity<input type="number" min="0.01" step="0.01" value={editMaterialQuantity} onChange={event => setEditMaterialQuantity(event.target.value)}/></label><label className="payment-input-label" style={{display:'flex',alignItems:'center',gap:10}}><input type="checkbox" checked={editMaterialCharge} disabled={item.notes==='Customer supplied'} onChange={event => setEditMaterialCharge(event.target.checked)} style={{width:18,height:18}}/> Charge customer at saved selling price</label><div className="details-contact-actions"><button className="primary payment-save" disabled={savingMaterialChange || !Number.isFinite(Number(editMaterialQuantity)) || Number(editMaterialQuantity) <= 0} onClick={async()=>{setSavingMaterialChange(true);const ok=await onChangeMaterial(item.id,'edit',{quantity:editMaterialQuantity,charge_customer:editMaterialCharge});setSavingMaterialChange(false);if(ok)setEditingMaterialId(null);}}>{savingMaterialChange?'Saving…':'Save changes'}</button><button className="secondary" onClick={()=>setEditingMaterialId(null)} disabled={savingMaterialChange}>Cancel</button></div></div> : <div className="details-contact-actions"><button className="secondary" onClick={()=>{setEditingMaterialId(item.id);setEditMaterialQuantity(String(item.quantity));setEditMaterialCharge(Number(item.customer_charge || 0)>0);}}>Edit</button><button className="secondary" onClick={async()=>{if(window.confirm('Remove this material from the job? Any customer charge will be removed and inventory stock restored if applicable.')){setSavingMaterialChange(true);await onChangeMaterial(item.id,'remove');setSavingMaterialChange(false);}}} disabled={savingMaterialChange}>Remove</button></div>}</div>)}</div>}
         <form onSubmit={saveJobMaterial}>
-          <label className="payment-input-label">Material source<select value={materialSource} onChange={e=>setMaterialSource(e.target.value)}><option value="purchase">Purchased for this job</option><option value="inventory">Use from inventory</option></select></label>
-          {materialSource==='purchase'?<><label className="payment-input-label">Material name<input required value={materialName} onChange={e=>setMaterialName(e.target.value)}/></label><label className="payment-input-label">Your cost per unit ($)<input required type="number" min="0" step="0.01" value={materialCost} onChange={e=>setMaterialCost(e.target.value)}/></label><label className="payment-input-label">Customer price per unit ($)<input required={chargeCustomer} type="number" min="0" step="0.01" value={materialPrice} onChange={e=>setMaterialPrice(e.target.value)}/></label></>:<label className="payment-input-label">Inventory item<select required value={materialItemId} onChange={event => setMaterialItemId(event.target.value)}><option value="">Choose a product…</option>{inventoryItems.filter(item => Number(item.quantity_on_hand || 0) > 0).map(item => <option key={item.id} value={item.id}>{item.name} · {Number(item.quantity_on_hand)} in stock · ${Number(item.selling_price || 0).toFixed(2)} each</option>)}</select></label>}
+          <label className="payment-input-label">Material source<select value={materialSource} onChange={e=>setMaterialSource(e.target.value)}><option value="purchase">Purchased for this job</option><option value="inventory">Use from inventory</option><option value="customer">Customer supplied (no product charge)</option></select></label>
+          {materialSource==='customer'?<label className="payment-input-label">Customer-supplied material<input required value={materialName} onChange={e=>setMaterialName(e.target.value)} placeholder="Filter model or product name"/></label>:materialSource==='purchase'?<><label className="payment-input-label">Material name<input required value={materialName} onChange={e=>setMaterialName(e.target.value)}/></label><label className="payment-input-label">Your cost per unit ($)<input required type="number" min="0" step="0.01" value={materialCost} onChange={e=>setMaterialCost(e.target.value)}/></label><label className="payment-input-label">Customer price per unit ($)<input required={chargeCustomer} type="number" min="0" step="0.01" value={materialPrice} onChange={e=>setMaterialPrice(e.target.value)}/></label></>:<label className="payment-input-label">Inventory item<select required value={materialItemId} onChange={event => setMaterialItemId(event.target.value)}><option value="">Choose a product…</option>{inventoryItems.filter(item => Number(item.quantity_on_hand || 0) > 0).map(item => <option key={item.id} value={item.id}>{item.name} · {Number(item.quantity_on_hand)} in stock · ${Number(item.selling_price || 0).toFixed(2)} each</option>)}</select></label>}
           <label className="payment-input-label">Quantity used<input type="number" min="0.01" step="0.01" required value={materialQuantity} onChange={event => setMaterialQuantity(event.target.value)}/></label>
-          <label className="payment-input-label" style={{display:'flex',alignItems:'center',gap:10}}><input type="checkbox" checked={chargeCustomer} onChange={event => setChargeCustomer(event.target.checked)} style={{width:18,height:18}}/> Charge customer for this material</label>
+          {materialSource==='customer'?<p className="payment-help">Customer provided this item. No material charge, inventory movement or purchase cost. Labor is priced separately.</p>:<label className="payment-input-label" style={{display:'flex',alignItems:'center',gap:10}}><input type="checkbox" checked={chargeCustomer} onChange={event => setChargeCustomer(event.target.checked)} style={{width:18,height:18}}/> Charge customer for this material</label>}
           {materialSource==='purchase' && <p>Customer charge: ${((chargeCustomer?Number(materialPrice||0):0)*Math.max(0,materialQty)).toFixed(2)}</p>}
           {materialSource==='inventory' && selectedMaterialItem && <p><b>Customer charge:</b> ${materialChargePreview.toFixed(2)} <span className="payment-help">· Product cost: ${(Number(selectedMaterialItem.purchase_cost || 0) * Math.max(0,materialQty)).toFixed(2)}</span></p>}
           <button className="primary payment-save" type="submit" disabled={savingMaterial || materialQty <= 0 || (materialSource==='inventory' && (!selectedMaterialItem || materialQty > Number(selectedMaterialItem.quantity_on_hand || 0)))}>{savingMaterial ? 'Saving…' : 'Add material to job'}</button>
@@ -2605,13 +2626,15 @@ function CustomerBooking() {
   const [services, setServices] = useState(defaultServiceCatalog);
   const [catalogReady,setCatalogReady]=useState(false);
   useEffect(() => { let active = true; supabase.from('business_services').select('category,name,detail,typical').eq('active', true).order('sort_order').then(({data}) => { if (active && data?.length) setServices(data); }).catch(()=>{}).finally(()=>{if(active)setCatalogReady(true);}); return () => { active = false; }; }, []);
-  const [form, setForm] = useState({ customer: '', phone: '', email: '', contactPreferences: [], service: requestedService||'Grill assembly', date: '', time: '', street: '', city: '', state: '', zip: '', duration: '1', notes: '' });
+  const [form, setForm] = useState({ customer: '', phone: '', email: '', contactPreferences: [], service: requestedService||'Grill assembly', date: '', time: '', street: '', city: '', state: '', zip: '', duration: '1', notes: '', filterSupply:'' });
   useEffect(() => {
     if (catalogReady&&services.length && !services.some(service => service.name === form.service)) {
       setForm(current => ({ ...current, service: services[0].name }));
     }
   }, [services, form.service,catalogReady]);
   const selectedService = services.find(service => service.name === form.service);
+  const isFilterService=/filter/i.test(String(selectedService?.name||''));
+  const filterSupplyOptions={customer:'I will provide my own compatible filters',quote:'Please quote the filters I need',discuss:'Not sure yet — let’s discuss'};
   const [photos, setPhotos] = useState([]);
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -2670,7 +2693,7 @@ function CustomerBooking() {
       duration: String(form.duration),
       booking_type: 'approval',
       estimated_price: price === null ? 0 : price,
-      notes: form.notes.trim() || null,
+      notes: [isFilterService&&form.filterSupply&&filterSupplyOptions[form.filterSupply]?'Filter preference: '+filterSupplyOptions[form.filterSupply]:null,form.notes.trim()].filter(Boolean).join('\n\n')||null,
       photo_paths: photoPaths
     });
     setSubmitting(false);
@@ -2688,6 +2711,7 @@ function CustomerBooking() {
       <form className={`customer-form${validationAttempted ? ' validation-attempted' : ''}`} onSubmit={submit} noValidate>
         <div className="customer-form-heading"><div><h2>Request an appointment</h2><p>Fill in the details below to get started.</p></div><span className="service-mode">Owner approval required</span></div>
         <label>What service do you need?<select value={form.service} onChange={e=>update('service',e.target.value)}>{Array.from(new Set(services.map(s => s.category))).map(category => <optgroup key={category} label={category}>{services.filter(s => s.category === category).map(service => <option key={service.name} value={service.name}>{service.name}{service.detail ? ' — ' + service.detail : ''}</option>)}</optgroup>)}</select>{selectedService && <div className="customer-service-details"><strong>{selectedService.name}</strong>{selectedService.detail && <p>{selectedService.detail}</p>}{selectedService.typical && <small>{selectedService.typical}</small>}</div>}</label>
+        {isFilterService&&<label>How would you like to get your filters? <span className="optional">(optional)</span><select value={form.filterSupply} onChange={e=>update('filterSupply',e.target.value)}><option value="">Choose an option</option>{Object.entries(filterSupplyOptions).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select><small className="customer-typical">You can supply compatible filters or request a quote from Dusty. Any product price will be confirmed before purchase.</small></label>}
         <div className="customer-grid"><label>Your name<input required value={form.customer} onChange={e=>update('customer',e.target.value)} placeholder="Full name"/></label><label>Phone number<input required type="tel" value={form.phone} onChange={e=>update('phone',e.target.value)} placeholder="Best number to reach you"/></label></div>
         <label>Email address <span className="optional">{form.contactPreferences.includes('Email')?'(required)':'(optional)'}</span><input required={form.contactPreferences.includes('Email')} type="email" value={form.email} onChange={e=>update('email',e.target.value)} placeholder="you@example.com"/></label>
         <fieldset style={{border:'1px solid #d1d5db',borderRadius:8,padding:'6px 8px 8px',margin:'0 0 15px',minWidth:0}}>
@@ -3039,7 +3063,7 @@ async function lookupEquipmentUPC(code){
   return null;
 }
 
-function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventory}){
+function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventory,onUpdateInventoryPricing}){
   const blankEquipment={name:'',equipment_type:'',manufacturer:'',model_number:'',serial_number:'',manufacturer_part_number:'',barcode:'',manufacturer_url:'',notes:''};
   const blankFilter={name:'',filter_manufacturer:'',filter_part_number:'',filter_size:'',filter_rating:'',barcode:'',maintenance_action:'inspect',recommended_interval:'',recommended_interval_days:'',default_quantity:'1',instructions_url:'',product_url:'',inventory_item_id:'',notes:''};
   const actionLabels={inspect:'Inspect',clean:'Clean',replace:'Replace',clean_or_replace:'Clean or replace'};
@@ -3051,6 +3075,9 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   const [draft,setDraft]=useState(null);
   const [filterDraft,setFilterDraft]=useState(null);
   const [recommended,setRecommended]=useState({...blankFilter,maintenance_action:'replace',create_inventory:true});
+  const blankPricing={supplier_unit_cost:'',supplier_shipping_per_unit:'',selling_price:'',markup:'20',dirty:false};
+  const [pricing,setPricing]=useState(blankPricing);
+  const [createFilterInventory,setCreateFilterInventory]=useState(false);
   const [inventorySearch,setInventorySearch]=useState('');
   const [scanMode,setScanMode]=useState('');
   const [loading,setLoading]=useState(true);
@@ -3080,11 +3107,12 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   const resetMessages=()=>{setError('');setNotice('');};
   const beginEquipment=(item=null,barcode='')=>{
     lookupVersion.current++;setLookup(false);setScanMode('');setFilterDraft(null);resetMessages();
-    setRecommended({...blankFilter,maintenance_action:'replace',create_inventory:true});setInventorySearch('');
+    setRecommended({...blankFilter,maintenance_action:'replace',create_inventory:true});setInventorySearch('');setPricing(blankPricing);
     setDraft(item?{...blankEquipment,...item}:({...blankEquipment,barcode}));
   };
+  const pricingFrom=item=>item?{supplier_unit_cost:item.supplier_unit_cost==null?'':String(item.supplier_unit_cost),supplier_shipping_per_unit:item.supplier_shipping_per_unit==null?'':String(item.supplier_shipping_per_unit),selling_price:String(item.selling_price??0),markup:'20',dirty:false}:({...blankPricing});
   const beginFilter=(item=null)=>{
-    setScanMode('');resetMessages();setInventorySearch('');
+    setScanMode('');resetMessages();setInventorySearch('');setCreateFilterInventory(false);setPricing(pricingFrom(inventoryItems.find(i=>i.id===item?.inventory_item_id)));
     setFilterDraft(item?{...blankFilter,...item,default_quantity:String(item.default_quantity||1),recommended_interval_days:item.recommended_interval_days==null?'':String(item.recommended_interval_days),inventory_item_id:item.inventory_item_id||''}:({...blankFilter}));
   };
   const openEquipment=item=>{lookupVersion.current++;setLookup(false);setDraft(null);setFilterDraft(null);setScanMode('');resetMessages();setSelectedId(item.id);};
@@ -3102,13 +3130,13 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   const filterBarcodeMatch=filterDraft?.barcode&&inventoryItems.find(i=>String(i.barcode||'').trim()===String(filterDraft.barcode).trim());
   const chooseInventory=id=>{
     const item=inventoryItems.find(i=>i.id===id);
-    setFilterDraft(current=>({...current,inventory_item_id:id,barcode:current.barcode||item?.barcode||'',name:current.name||item?.name||''}));
+    setFilterDraft(current=>({...current,inventory_item_id:id,barcode:item?.barcode||current.barcode||'',name:current.name||item?.name||''}));setPricing(pricingFrom(item));
   };
   const updateRecommended=(key,value)=>setRecommended(current=>({...current,[key]:value}));
   const recommendedInventory=inventoryItems.find(i=>i.id===recommended.inventory_item_id);
   const chooseRecommendedInventory=id=>{
     const item=inventoryItems.find(i=>i.id===id);
-    setRecommended(current=>({...current,inventory_item_id:id,name:current.name||item?.name||'',barcode:item?.barcode||current.barcode||''}));
+    setRecommended(current=>({...current,inventory_item_id:id,name:current.name||item?.name||'',barcode:item?.barcode||current.barcode||''}));setPricing(pricingFrom(item));
   };
   const hasRecommended=!![recommended.name,recommended.filter_manufacturer,recommended.filter_part_number,recommended.filter_size,recommended.barcode,recommended.inventory_item_id,recommended.recommended_interval,recommended.instructions_url,recommended.product_url].some(v=>String(v||'').trim());
   const scanResult=async code=>{
@@ -3118,6 +3146,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
       const product=inventoryItems.find(i=>i.active!==false&&String(i.barcode||'').trim()===code);
       const known=specs.find(i=>i.active!==false&&String(i.barcode||'').trim()===code);
       const knownInventory=inventoryItems.find(i=>i.id===known?.inventory_item_id&&i.active!==false);
+      if(product||knownInventory)setPricing(pricingFrom(product||knownInventory));
       setRecommended(current=>({...current,barcode:code,name:current.name||product?.name||known?.name||'',
         filter_manufacturer:current.filter_manufacturer||known?.filter_manufacturer||'',
         filter_part_number:current.filter_part_number||known?.filter_part_number||'',
@@ -3131,6 +3160,8 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     if(mode==='filter'){
       const product=inventoryItems.find(i=>String(i.barcode||'').trim()===code);
       const known=specs.find(i=>String(i.barcode||'').trim()===code&&i.id!==filterDraft?.id);
+      const matched=product||inventoryItems.find(i=>i.id===known?.inventory_item_id)||inventoryItems.find(i=>i.id===filterDraft?.inventory_item_id);
+      if(matched)setPricing(pricingFrom(matched));
       setFilterDraft(current=>current?({...current,barcode:code,
         name:current.name||product?.name||known?.name||'',
         filter_manufacturer:current.filter_manufacturer||known?.filter_manufacturer||'',
@@ -3158,6 +3189,22 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
       setNotice('Product listing found. Confirm the manufacturer, model and part number from the equipment label before saving.');
     }else setNotice('Barcode captured. No verified product listing found; enter the equipment details manually.');
   };
+  const moneyValue=value=>value===''?null:Number(value);
+  const roundMoney=value=>Math.round((value+Number.EPSILON)*100)/100;
+  const validPricing=[pricing.supplier_unit_cost,pricing.supplier_shipping_per_unit,pricing.selling_price,pricing.markup].every(v=>v===''||(Number.isFinite(Number(v))&&Number(v)>=0));
+  const hasCost=pricing.supplier_unit_cost!==''||pricing.supplier_shipping_per_unit!=='';
+  const landedCost=roundMoney(Number(pricing.supplier_unit_cost||0)+Number(pricing.supplier_shipping_per_unit||0));
+  const suggestedPrice=Math.ceil(roundMoney(landedCost*(1+Number(pricing.markup||0)/100)));
+  const enteredPrice=pricing.selling_price===''?(hasCost?suggestedPrice:0):Number(pricing.selling_price);
+  const pricingPayload=()=>({supplier_unit_cost:moneyValue(pricing.supplier_unit_cost),supplier_shipping_per_unit:moneyValue(pricing.supplier_shipping_per_unit),selling_price:roundMoney(enteredPrice)});
+  const newInventoryPrice=()=>pricing.dirty?{purchase_cost:landedCost,...pricingPayload()}:{purchase_cost:0,selling_price:0};
+  const updatePriceField=(key,value)=>setPricing(current=>({...current,[key]:value,dirty:key==='markup'?current.dirty:true}));
+  const saveLinkedPrice=async(id)=>{
+    if(!pricing.dirty)return;
+    const updated=await onUpdateInventoryPricing(id,pricingPayload());
+    if(!updated)throw new Error('Could not save inventory pricing. Check that the pricing database update has been run and the product is active.');
+    setPricing(pricingFrom(updated));
+  };
   const saveEquipment=async e=>{
     e.preventDefault();if(saving||lookup||duplicate)return;
     const type=String(draft.equipment_type||'').trim();
@@ -3170,7 +3217,8 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     const filterName=String(recommended.name||'').trim()||[recommended.filter_manufacturer,recommended.filter_part_number].filter(Boolean).join(' ').trim()||recommendedInventory?.name||'';
     const filterCode=textOrNull(recommended.barcode);
     const instructions=catalogSafeUrl(recommended.instructions_url),productUrl=catalogSafeUrl(recommended.product_url);
-    if(hasRecommended&&!filterName){setError('Enter the recommended filter name or part number.');return;}
+    if((hasRecommended||pricing.dirty)&&!filterName){setError('Enter the recommended filter name or part number.');return;}
+    if(pricing.dirty&&(!validPricing||!hasRecommended||(!recommended.inventory_item_id&&!recommended.create_inventory))){setError('Enter valid non-negative pricing and select or create an inventory product.');return;}
     if(hasRecommended&&((recommended.instructions_url&&!instructions)||(recommended.product_url&&!productUrl))){setError('Enter complete filter links beginning with https:// or http://.');return;}
     if(hasRecommended&&recommendedInventory?.barcode&&filterCode&&String(recommendedInventory.barcode).trim()!==filterCode){setError('The filter barcode does not match the selected inventory product. Check the link or barcode.');return;}
     if(hasRecommended&&loadingInventory&&(recommended.create_inventory||recommended.inventory_item_id)){setError('Inventory is still loading. Please try saving again in a moment.');return;}
@@ -3193,9 +3241,11 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
           (!filterCode&&!recommended.filter_part_number&&normalize(f.name)===normalize(filterName)));
         if(matching){
           setSpecs(current=>sorted([...current.filter(i=>i.id!==matching.id),matching]));
+          if(pricing.dirty){throw new Error('This filter already exists. Open its filter specification to update inventory pricing.');}
           message='Equipment saved. This filter is already in the catalog; open its filter specification to edit it or change its inventory link.';
         }else{
           let inventoryId=recommended.inventory_item_id||null;
+          const hadInventoryLink=!!inventoryId;
           if(!inventoryId&&recommended.create_inventory){
             // Reuse exact barcode matches before creating a new zero-stock item.
             if(filterCode){
@@ -3209,13 +3259,18 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
               const item=inventoryItems.find(i=>i.id===known?.inventory_item_id&&i.active!==false&&(!filterCode||!i.barcode||normalize(i.barcode)===normalize(filterCode)));
               if(item)inventoryId=item.id;
             }
+            if(inventoryId&&pricing.dirty){
+              setRecommended(current=>({...current,inventory_item_id:inventoryId,create_inventory:false}));
+              throw new Error('An existing inventory product was found. Review the product and pricing, then save again to confirm the update.');
+            }
             if(!inventoryId){
-              const saved=await onSaveInventory({name:filterName,description:[recommended.filter_manufacturer,recommended.filter_part_number,recommended.filter_size].filter(Boolean).join(' · '),barcode:filterCode||'',purchase_cost:0,selling_price:0,quantity_on_hand:0,reorder_level:0});
+              const saved=await onSaveInventory({name:filterName,description:[recommended.filter_manufacturer,recommended.filter_part_number,recommended.filter_size].filter(Boolean).join(' · '),barcode:filterCode||'',...newInventoryPrice(),quantity_on_hand:0,reorder_level:0});
               if(!saved?.id)throw new Error('Could not create the inventory product.');
               inventoryId=saved.id;
             }
             setRecommended(current=>({...current,inventory_item_id:inventoryId,create_inventory:false}));
           }
+          if(hadInventoryLink&&pricing.dirty)await saveLinkedPrice(inventoryId);
           const filterPayload={equipment_id:data.id,name:filterName,filter_manufacturer:textOrNull(recommended.filter_manufacturer),filter_part_number:textOrNull(recommended.filter_part_number),filter_size:textOrNull(recommended.filter_size),barcode:filterCode,maintenance_action:recommended.maintenance_action,recommended_interval:textOrNull(recommended.recommended_interval),default_quantity:1,instructions_url:instructions||null,product_url:productUrl||null,inventory_item_id:inventoryId};
           const {data:savedFilter,error:filterError}=await supabase.from('equipment_filter_specs').insert(filterPayload).select().single();
           if(filterError)throw filterError;
@@ -3233,32 +3288,34 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
     const instructions=catalogSafeUrl(filterDraft.instructions_url),product=catalogSafeUrl(filterDraft.product_url);
     if(!name||!Number.isInteger(quantity)||quantity<1||(days!==null&&(!Number.isInteger(days)||days<1))){setError('Enter a filter name and valid quantities or intervals.');return;}
     if((filterDraft.instructions_url&&!instructions)||(filterDraft.product_url&&!product)){setError('Enter complete links beginning with https:// or http://.');return;}
+    if(pricing.dirty&&(!validPricing||(!filterDraft.inventory_item_id&&!createFilterInventory))){setError('Enter valid non-negative pricing and select or create an inventory product.');return;}
+    if(loadingInventory&&(filterDraft.inventory_item_id||createFilterInventory)){setError('Inventory is still loading. Please try again.');return;}
     setSaving(true);resetMessages();
     try{
-      const payload={equipment_id:selected.id,name,filter_manufacturer:textOrNull(filterDraft.filter_manufacturer),filter_part_number:textOrNull(filterDraft.filter_part_number),filter_size:textOrNull(filterDraft.filter_size),filter_rating:textOrNull(filterDraft.filter_rating),barcode:textOrNull(filterDraft.barcode),maintenance_action:filterDraft.maintenance_action,recommended_interval:textOrNull(filterDraft.recommended_interval),recommended_interval_days:days,default_quantity:quantity,instructions_url:instructions||null,product_url:product||null,inventory_item_id:filterDraft.inventory_item_id||null,notes:textOrNull(filterDraft.notes),updated_at:new Date().toISOString()};
+      let inventoryId=filterDraft.inventory_item_id||null;
+      const code=textOrNull(filterDraft.barcode);
+      if(inventoryId&&linkedInventory?.barcode&&code&&normalize(linkedInventory.barcode)!==normalize(code))throw new Error('The filter barcode does not match the linked inventory product.');
+      if(!inventoryId&&createFilterInventory){
+        if(code){
+          const existing=await supabase.from('inventory_items').select('*').eq('barcode',code).limit(1).maybeSingle();
+          if(existing.error)throw existing.error;
+          if(existing.data){
+            if(existing.data.active===false)throw new Error('This barcode belongs to an inactive inventory product.');
+            inventoryId=existing.data.id;setFilterDraft(current=>({...current,inventory_item_id:inventoryId}));setCreateFilterInventory(false);
+            if(pricing.dirty)throw new Error('An existing inventory product was found. Review pricing and save again to confirm the update.');
+          }
+        }
+        if(!inventoryId){
+          const saved=await onSaveInventory({name,description:[filterDraft.filter_manufacturer,filterDraft.filter_part_number,filterDraft.filter_size,filterDraft.filter_rating].filter(Boolean).join(' · '),barcode:code||'',...newInventoryPrice(),quantity_on_hand:0,reorder_level:0});
+          if(!saved?.id)throw new Error('Could not create the inventory product.');
+          inventoryId=saved.id;setFilterDraft(current=>({...current,inventory_item_id:inventoryId}));setCreateFilterInventory(false);setPricing(pricingFrom(saved));
+        }
+      }else if(inventoryId&&pricing.dirty)await saveLinkedPrice(inventoryId);
+      const payload={equipment_id:selected.id,name,filter_manufacturer:textOrNull(filterDraft.filter_manufacturer),filter_part_number:textOrNull(filterDraft.filter_part_number),filter_size:textOrNull(filterDraft.filter_size),filter_rating:textOrNull(filterDraft.filter_rating),barcode:textOrNull(filterDraft.barcode),maintenance_action:filterDraft.maintenance_action,recommended_interval:textOrNull(filterDraft.recommended_interval),recommended_interval_days:days,default_quantity:quantity,instructions_url:instructions||null,product_url:product||null,inventory_item_id:inventoryId,notes:textOrNull(filterDraft.notes),updated_at:new Date().toISOString()};
       const query=filterDraft.id?supabase.from('equipment_filter_specs').update(payload).eq('id',filterDraft.id).select().single():supabase.from('equipment_filter_specs').insert(payload).select().single();
       const {data,error}=await query;if(error)throw error;
       setSpecs(current=>sorted([...current.filter(i=>i.id!==data.id),data]));setFilterDraft(null);setNotice('Filter specification saved.');
     }catch(e){setError(e.message||'Could not save filter.');}
-    finally{setSaving(false);}
-  };
-  const addInventory=async()=>{
-    if(saving||loadingInventory||!filterDraft)return;
-    const name=String(filterDraft.name||'').trim()||[filterDraft.filter_manufacturer,filterDraft.filter_part_number,filterDraft.filter_size].filter(Boolean).join(' ');
-    if(!name){setError('Enter a filter name or part number first.');return;}
-    if(!window.confirm('Create a new inventory product with zero stock, cost and price? No purchase or payment will be recorded. Save the filter afterward to keep the link.'))return;
-    setSaving(true);resetMessages();
-    try{
-      const code=String(filterDraft.barcode||'').trim();
-      if(code){
-        const existing=await supabase.from('inventory_items').select('*').eq('barcode',code).limit(1).maybeSingle();
-        if(existing.error)throw existing.error;
-        if(existing.data){setFilterDraft(current=>({...current,inventory_item_id:existing.data.id,name:current.name||existing.data.name}));setNotice('An inventory product with this barcode already exists and was linked.');return;}
-      }
-      const saved=await onSaveInventory({name,description:[filterDraft.filter_manufacturer,filterDraft.filter_part_number,filterDraft.filter_size,filterDraft.filter_rating].filter(Boolean).join(' · '),barcode:code,purchase_cost:0,selling_price:0,quantity_on_hand:0,reorder_level:0});
-      if(!saved?.id)throw new Error('Could not create the inventory product.');
-      setFilterDraft(current=>({...current,inventory_item_id:saved.id}));setNotice('Inventory product added with zero stock. Confirm cost and selling price before quoting.');
-    }catch(e){setError(e.message||'Could not create inventory product.');}
     finally{setSaving(false);}
   };
   const setActive=async(item,table)=>{
@@ -3278,6 +3335,20 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
   const manualSearch=(manufacturer,model,type)=>'https://www.google.com/search?q='+encodeURIComponent([manufacturer,model,type,'manufacturer manual and maintenance instructions'].filter(Boolean).join(' '));
   const field=(value,key,label,placeholder='',type='text')=><label className="payment-input-label" key={key}>{label}<input type={type} value={value??''} onChange={e=>updateEquipment(key,e.target.value)} placeholder={placeholder} maxLength={type==='url'?2048:300}/></label>;
   const filterField=(key,label,placeholder='',type='text')=><label className="payment-input-label" key={key}>{label}<input type={type} value={filterDraft[key]??''} onChange={e=>updateFilter(key,e.target.value)} placeholder={placeholder} maxLength={type==='url'?2048:300}/></label>;
+  const pricingFields=item=><div style={{marginTop:12}}>
+    <strong>Product pricing (per filter)</strong>
+    {item&&<p className="payment-help">Current inventory cost: ${Number(item.purchase_cost||0).toFixed(2)} · Current selling price: ${Number(item.selling_price||0).toFixed(2)}. Changes here save supplier estimates and selling price only, not stock or actual purchase cost.</p>}
+    <div className="form-grid">
+      <label className="payment-input-label">Supplier price ($)<input type="number" min="0" step="0.01" inputMode="decimal" value={pricing.supplier_unit_cost} onChange={e=>updatePriceField('supplier_unit_cost',e.target.value)} placeholder="12.95" disabled={saving}/></label>
+      <label className="payment-input-label">Shipping, tax & fees per unit ($)<input type="number" min="0" step="0.01" inputMode="decimal" value={pricing.supplier_shipping_per_unit} onChange={e=>updatePriceField('supplier_shipping_per_unit',e.target.value)} placeholder="5.95" disabled={saving}/></label>
+    </div>
+    {hasCost&&validPricing&&<p><strong>Estimated landed cost: ${landedCost.toFixed(2)}</strong></p>}
+    <label className="payment-input-label">Suggested markup (%)<input type="number" inputMode="decimal" min="0" step="0.1" value={pricing.markup} onChange={e=>updatePriceField('markup',e.target.value)} disabled={saving}/></label>
+    {hasCost&&validPricing&&<><p className="payment-help">Suggested price uses the markup on your landed cost and rounds up to the next whole dollar.</p><button type="button" className="secondary" disabled={saving} onClick={()=>updatePriceField('selling_price',String(suggestedPrice))}>Use suggested price: ${suggestedPrice.toFixed(2)}</button></>}
+    <label className="payment-input-label">Customer selling price ($)<input type="number" inputMode="decimal" min="0" step="0.01" value={pricing.selling_price} onChange={e=>updatePriceField('selling_price',e.target.value)} placeholder={hasCost&&validPricing?suggestedPrice.toFixed(2):'0.00'} disabled={saving}/></label>
+    {hasCost&&validPricing&&<p className="payment-help">Estimated gross profit per unit: ${(enteredPrice-landedCost).toFixed(2)}. {pricing.selling_price===''?'Suggested price is used if you leave selling price blank. ':''}Actual cost is recorded when stock is purchased.</p>}
+    <p className="payment-help">Prices are saved for future quotes; no stock, payment or purchase is recorded.</p>
+  </div>;
   const recommendedField=(key,label,placeholder='',type='text')=><label className="payment-input-label" key={key}>{label}<input type={type} value={recommended[key]??''} onChange={e=>updateRecommended(key,e.target.value)} placeholder={placeholder} maxLength={type==='url'?2048:300} disabled={saving}/></label>;
   if(loading||loadError)return <><PageHeading eyebrow="REUSABLE EQUIPMENT" title="Equipment catalog" desc="Keep appliance models and compatible filters in one place."/>
     {loading?<div className="empty">Loading equipment catalog…</div>:<div className="panel"><p role="alert">{loadError}</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Retry</button></div>}</>;
@@ -3313,7 +3384,8 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
         {recommendedField('product_url','Replacement product link','https://…','url')}
         <label className="payment-input-label">Search inventory<input type="search" value={inventorySearch} onChange={e=>setInventorySearch(e.target.value)} placeholder="Name, part number or barcode" disabled={saving||loadingInventory}/></label>
         <label className="payment-input-label">Link existing inventory product<select disabled={saving||loadingInventory} value={recommended.inventory_item_id||''} onChange={e=>chooseRecommendedInventory(e.target.value)}><option value="">No existing product selected</option>{inventoryItems.filter(i=>i.id===recommended.inventory_item_id||(i.active!==false&&[i.name,i.description,i.barcode].map(normalize).join(' ').includes(normalize(inventorySearch)))).map(i=><option key={i.id} value={i.id}>{i.name} · {i.quantity_on_hand} in stock</option>)}</select></label>
-        {recommended.inventory_item_id?<p>Linked to {recommendedInventory?.name||'existing inventory product'}. Stock and pricing stay unchanged.</p>:<><label style={{display:'flex',alignItems:'center',gap:8}}><input type="checkbox" checked={recommended.create_inventory} onChange={e=>updateRecommended('create_inventory',e.target.checked)} disabled={saving} style={{width:'auto'}}/> Add to inventory when saving</label><p className="payment-help">New products start at zero stock, cost and selling price. No purchase or charge is recorded. Set pricing and record stock before using the product on a work card.</p></>}
+        {recommended.inventory_item_id?<p>Linked to {recommendedInventory?.name||'existing inventory product'}.</p>:<><label style={{display:'flex',alignItems:'center',gap:8}}><input type="checkbox" checked={recommended.create_inventory} onChange={e=>{updateRecommended('create_inventory',e.target.checked);if(!e.target.checked)setPricing(blankPricing);}} disabled={saving} style={{width:'auto'}}/> Add to inventory when saving</label><p className="payment-help">New products start at zero stock. Record a purchase before using inventory on a work card.</p></>}
+        {hasRecommended&&(recommended.inventory_item_id||recommended.create_inventory)&&pricingFields(recommendedInventory)}
       </section>
       <div className="modal-actions" style={{flexWrap:'wrap'}}><button type="button" className="secondary" disabled={saving} onClick={cancelEditor}>Cancel</button><button className="primary" type="submit" disabled={saving||lookup||!!duplicate}>{saving?'Saving…':hasRecommended?'Save equipment & filter':'Save equipment'}</button></div>
     </form></>;
@@ -3337,7 +3409,8 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
       <div className="proposal-review"><strong>Compatible inventory product</strong><p>Link a product without changing stock or charges.</p>
       {loadingInventory?<p>Loading inventory…</p>:<><label className="payment-input-label">Search inventory<input type="search" value={inventorySearch} onChange={e=>setInventorySearch(e.target.value)} placeholder="Name, barcode or description"/></label>
       <label className="payment-input-label">Link inventory item<select value={filterDraft.inventory_item_id||''} onChange={e=>chooseInventory(e.target.value)}><option value="">No inventory item linked</option>{inventoryMatches.map(i=><option key={i.id} value={i.id}>{i.name} · {i.quantity_on_hand} in stock{i.active===false?' (inactive)':''}</option>)}</select></label>
-      {linkedInventory?<p>Linked to {linkedInventory.name} · {linkedInventory.quantity_on_hand} in stock</p>:filterBarcodeMatch?<button type="button" className="secondary" onClick={()=>chooseInventory(filterBarcodeMatch.id)}>Link barcode match: {filterBarcodeMatch.name}</button>:<button type="button" className="secondary" disabled={saving} onClick={addInventory}><Plus size={15}/> Create zero-stock inventory product</button>}</>}
+      {linkedInventory?<p>Linked to {linkedInventory.name} · {linkedInventory.quantity_on_hand} in stock</p>:filterBarcodeMatch?<button type="button" className="secondary" onClick={()=>chooseInventory(filterBarcodeMatch.id)}>Link barcode match: {filterBarcodeMatch.name}</button>:<label style={{display:'flex',alignItems:'center',gap:8}}><input type="checkbox" style={{width:'auto'}} checked={createFilterInventory} disabled={saving} onChange={e=>{setCreateFilterInventory(e.target.checked);if(!e.target.checked)setPricing(blankPricing);}}/> Create inventory product when saving</label>}
+      {(filterDraft.inventory_item_id||createFilterInventory)&&pricingFields(linkedInventory)}</>}
       </div>
       <label className="payment-input-label">General filter notes<textarea rows={3} value={filterDraft.notes||''} onChange={e=>updateFilter('notes',e.target.value)} placeholder="Compatibility or manufacturer guidance"/></label>
       <div className="modal-actions" style={{flexWrap:'wrap'}}><button type="button" className="secondary" disabled={saving} onClick={cancelEditor}>Cancel</button><button type="submit" className="primary" disabled={saving}>{saving?'Saving…':'Save filter'}</button></div>
@@ -3361,7 +3434,7 @@ function EquipmentCatalogPage({inventoryItems=[],loadingInventory,onSaveInventor
         {f.barcode&&<p><strong>Barcode:</strong> {f.barcode}</p>}
         {catalogSafeUrl(f.instructions_url)&&<p><a href={catalogSafeUrl(f.instructions_url)} target="_blank" rel="noopener noreferrer">Filter instructions ↗</a></p>}
         {catalogSafeUrl(f.product_url)&&<p><a href={catalogSafeUrl(f.product_url)} target="_blank" rel="noopener noreferrer">Replacement product ↗</a></p>}
-        {inventory?<p><strong>Inventory:</strong> {inventory.name} · {inventory.quantity_on_hand} in stock · ${Number(inventory.selling_price||0).toFixed(2)} selling price</p>:<p>No inventory product linked.</p>}
+        {inventory?<><p><strong>Inventory:</strong> {inventory.name} · {inventory.quantity_on_hand} in stock · ${Number(inventory.selling_price||0).toFixed(2)} selling price</p>{(inventory.supplier_unit_cost!=null||inventory.supplier_shipping_per_unit!=null)&&<p className="payment-help">Estimated landed cost: ${(Number(inventory.supplier_unit_cost||0)+Number(inventory.supplier_shipping_per_unit||0)).toFixed(2)} per filter</p>}</>:<p>No inventory product linked.</p>}
         {f.notes&&<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{f.notes}</p>}
         <button type="button" className="text-button" disabled={saving} onClick={()=>setActive(f,'equipment_filter_specs')}>{f.active?'Archive filter':'Restore filter'}</button>
       </section>;}):<div className="empty"><Package size={24}/><strong>No filter specifications yet</strong><span>Add the filters this equipment uses.</span></div>}
@@ -3552,6 +3625,7 @@ function InventoryPage({ items, loading, onSave, purchases = [], loadingPurchase
         <div className="payment-summary-card"><span>Purchase cost</span><strong>{money(selectedProduct.purchase_cost)}</strong><small>Average cost per unit</small></div>
         <div className="payment-summary-card"><span>Customer price</span><strong>{money(selectedProduct.selling_price)}</strong><small>Margin {money(Number(selectedProduct.selling_price||0)-Number(selectedProduct.purchase_cost||0))} per unit</small></div>
       </div>
+      {(selectedProduct.supplier_unit_cost!=null||selectedProduct.supplier_shipping_per_unit!=null)&&<div className="panel" style={{marginTop:12}}><strong>Estimated supplier pricing</strong><p>Product: {money(selectedProduct.supplier_unit_cost||0)} · Shipping, tax & fees: {money(selectedProduct.supplier_shipping_per_unit||0)}</p><p><strong>Estimated landed cost: {money(Number(selectedProduct.supplier_unit_cost||0)+Number(selectedProduct.supplier_shipping_per_unit||0))}</strong> per unit</p></div>}
       {selectedProduct.barcode&&<p className="inventory-barcode">Barcode: {selectedProduct.barcode}</p>}
       <div className="section-head"><div><h2>Product history</h2><p>Purchases, job usage, and stock adjustments for this product.</p></div></div>
       {(()=>{
