@@ -2398,6 +2398,117 @@ function CustomerPortalBookingDetails({booking,onBack,refreshKey}){
   </section>;
 }
 
+
+function CustomerHeaderAccount({session:providedSession,onSignOut,signingOut=false,isOwner=false}){
+  const external=providedSession!==undefined;
+  const [internalSession,setInternalSession]=useState(null);
+  const [internalOwner,setInternalOwner]=useState(null);
+  const [open,setOpen]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const menuRef=useRef(null);
+  const toggleRef=useRef(null);
+  const session=external?providedSession:internalSession;
+  const userId=session?.user?.id||null;
+  const owner=external?isOwner:internalOwner?.userId===userId&&internalOwner?.allowed;
+  useEffect(()=>{
+    if(external)return;
+    let active=true,seen=false;
+    const {data:{subscription}}=supabase.auth.onAuthStateChange((_event,next)=>{
+      if(active){seen=true;setInternalSession(next);}
+    });
+    supabase.auth.getSession().then(({data,error})=>{if(active&&!seen&&!error)setInternalSession(data.session);}).catch(()=>{});
+    return()=>{active=false;subscription.unsubscribe();};
+  },[external]);
+  useEffect(()=>{
+    if(external||!userId)return;
+    let active=true;
+    supabase.rpc('is_owner').then(({data,error})=>{if(active)setInternalOwner({userId,allowed:!error&&data===true});}).catch(()=>{});
+    return()=>{active=false;};
+  },[external,userId]);
+  useEffect(()=>{setOpen(false);setError('');},[userId]);
+  useEffect(()=>{
+    if(!open)return;
+    const outside=e=>{if(!menuRef.current?.contains(e.target))setOpen(false);};
+    const escape=e=>{if(e.key==='Escape'){setOpen(false);toggleRef.current?.focus();}};
+    document.addEventListener('pointerdown',outside);document.addEventListener('keydown',escape);
+    return()=>{document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',escape);};
+  },[open]);
+  const signOut=async()=>{
+    if(busy||signingOut)return;
+    if(onSignOut){setOpen(false);await onSignOut();return;}
+    setBusy(true);setError('');
+    try{
+      const {error}=await supabase.auth.signOut();
+      if(error)throw error;
+      setOpen(false);
+    }catch{setError('Could not sign out. Please try again.');}
+    finally{setBusy(false);}
+  };
+  const buttonStyle={textDecoration:'none',minHeight:42,whiteSpace:'nowrap'};
+  const itemStyle={display:'flex',alignItems:'center',gap:9,boxSizing:'border-box',padding:'12px 10px',minHeight:44,width:'100%',color:'#26372d',fontSize:13,fontWeight:700,textDecoration:'none',textAlign:'left',borderRadius:6,background:'transparent',border:0,cursor:'pointer',lineHeight:1.4};
+  if(!userId)return <a className="secondary" href="?account" style={buttonStyle}>My account</a>;
+  return <div ref={menuRef} style={{position:'relative'}}>
+    <button ref={toggleRef} type="button" className="secondary" style={buttonStyle} aria-expanded={open} aria-controls="customer-account-menu" onClick={()=>setOpen(v=>!v)}>My account <ChevronDown size={16}/></button>
+    {open&&<nav id="customer-account-menu" aria-label="Customer account" style={{position:'absolute',top:'calc(100% + 8px)',right:0,width:'min(260px, calc(100vw - 32px))',padding:6,zIndex:50,background:'#fff',border:'1px solid #dfe5df',borderRadius:10,boxShadow:'0 10px 30px #17251f26'}}>
+      <a href="?account" style={itemStyle}><Users size={16}/> Account overview</a>
+      {owner?<a href={window.location.pathname} style={itemStyle}><LayoutDashboard size={16}/> Owner dashboard</a>:<>
+        <a href="?account&view=home" style={itemStyle}><Hammer size={16}/> My home</a>
+        <a href="?account&view=maintenance" style={itemStyle}><CalendarCheck size={16}/> Recommended scheduled maintenance</a>
+      </>}
+      <div style={{borderTop:'1px solid #e5ebe5',margin:'4px 6px'}}/>
+      <button type="button" style={itemStyle} disabled={busy||signingOut} onClick={signOut}>{busy||signingOut?'Signing out…':'Sign out'}</button>
+      {error&&<p role="alert" style={{fontSize:12,color:'#974343',padding:8}}>{error}</p>}
+    </nav>}
+  </div>;
+}
+
+function CustomerHome({customers}){
+  return <section>
+    {customers.map((customer,index)=><div className="proposal-review" key={index}>
+      <h3 style={{marginTop:0}}>Service address</h3>
+      <p style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap',fontSize:14}}>{customer.address||'No service address on file.'}</p>
+      <div style={{borderTop:'1px solid #dce5dc',paddingTop:10,marginTop:12}}><strong>Contact information</strong>
+      {customer.name&&<p>{customer.name}</p>}
+      {customer.phone&&<p style={{overflowWrap:'anywhere'}}>{customer.phone}</p>}
+      {customer.email&&<p style={{overflowWrap:'anywhere'}}>{customer.email}</p>}
+      {!customer.phone&&!customer.email&&<p>No contact information on file.</p>}</div>
+    </div>)}
+    <p className="customer-disclaimer">Need to update your address or contact details? Contact Dusty.</p>
+  </section>;
+}
+
+function CustomerMaintenance({bookings}){
+  const [services,setServices]=useState([]);
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState('');
+  const [attempt,setAttempt]=useState(0);
+  useEffect(()=>{
+    let active=true;
+    setLoading(true);setError('');
+    supabase.from('business_services').select('category,name,detail,typical').eq('active',true).order('sort_order').then(({data,error})=>{
+      if(!active)return;
+      if(error){setServices([]);setError('Could not load maintenance services. Please try again.');}
+      else setServices((data||[]).filter(service=>/maintenance|preventative|preventive/i.test(String(service.category||''))));
+      setLoading(false);
+    }).catch(()=>{if(active){setServices([]);setError('Could not load maintenance services. Please try again.');setLoading(false);}});
+    return()=>{active=false;};
+  },[attempt]);
+  const lastCompleted=name=>bookings.filter(b=>String(b.status||'').trim().toLowerCase()==='completed'&&String(b.service||'').trim().toLowerCase()===String(name||'').trim().toLowerCase()&&b.date).map(b=>b.date).sort().pop();
+  return <section>
+    <p style={{fontSize:13,lineHeight:1.6}}>Suggested services to help care for your home. Request them when you need them — no automatic appointments or subscriptions.</p>
+    {loading?<p role="status">Loading maintenance services…</p>:error?<div className="proposal-review" role="alert"><p>{error}</p><button type="button" className="secondary" onClick={()=>setAttempt(v=>v+1)}>Try again</button></div>:services.length?services.map((service,index)=>{
+      const last=lastCompleted(service.name);
+      return <div className="proposal-review" key={service.name+'-'+index}><h3 style={{marginTop:0,overflowWrap:'anywhere'}}>{service.name}</h3>
+        {service.detail&&<p>{service.detail}</p>}
+        {service.typical&&<p>{service.typical}</p>}
+        {last&&<p><strong>Last completed:</strong> {new Date(String(last)+'T12:00:00').toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'})}</p>}
+        <a href={'?book&service='+encodeURIComponent(service.name)} className="secondary" style={{textDecoration:'none',minHeight:42,marginTop:6}}>Request this service <ChevronRight size={15}/></a>
+      </div>;
+    }):<div className="proposal-review"><p>No maintenance services are listed right now. You can still request a service to discuss your needs.</p></div>}
+  </section>;
+}
+
 function CustomerAccount(){
   const [selectedBooking,setSelectedBooking]=useState(null);
   const [session,setSession]=useState(null);
@@ -2459,20 +2570,22 @@ function CustomerAccount(){
   const activeBookings=sorted.filter(b=>!past(b)),pastBookings=sorted.filter(past).reverse();
   const selected=selectedBooking?.userId===userId?sorted.find(b=>b.id===selectedBooking.id):null;
   const openBooking=b=>setSelectedBooking({userId,id:b.id});
+  const requestedView=new URLSearchParams(window.location.search).get('view');
+  const view=session&&current?.status!=='owner'&&['home','maintenance'].includes(requestedView)?requestedView:'overview';
   return <div className="customer-page">
-    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><a className="secondary" href="?account" style={{textDecoration:'none',minHeight:42,whiteSpace:'nowrap'}}>My account</a></header>
+    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><CustomerHeaderAccount session={session} onSignOut={signOut} signingOut={signingOut} isOwner={current?.status==='owner'}/></header>
     <main className="customer-content">
-      <div className="customer-hero"><h1>My account</h1><p>Appointments and booking history in one place.</p></div>
+      <div className="customer-hero"><h1>{view==='home'?'My home':view==='maintenance'?'Recommended scheduled maintenance':'My account'}</h1><p>{view==='home'?'Your service address and contact details.':view==='maintenance'?'Simple ways to keep your home maintained.':'Appointments and booking history in one place.'}</p></div>
       {checking||(userId&&(!current||current.status==='loading'))?<div className="customer-success" role="status">Loading your account…</div>:
       !session?<CustomerAccountLogin/>:
       <div className="customer-form">
-        <div className="customer-form-heading"><div style={{minWidth:0}}><h2>{data?.customers?.[0]?.name?'Welcome, '+data.customers[0].name:'Your account'}</h2><p style={{overflowWrap:'anywhere'}}>{session.user.email}</p></div><button className="secondary" type="button" disabled={signingOut} onClick={signOut}>{signingOut?'Signing out…':'Sign out'}</button></div>
+        <div className="customer-form-heading"><div style={{minWidth:0}}><h2>{data?.customers?.[0]?.name?'Welcome, '+data.customers[0].name:'Your account'}</h2><p style={{overflowWrap:'anywhere'}}>{session.user.email}</p></div></div>
         {signOutError&&<p role="alert" className="recovery-error">{signOutError}</p>}
         {current?.status!=='owner'&&<a href="?book" className="primary customer-submit" style={{textDecoration:'none',marginTop:0,marginBottom:16}}>Request a service <ChevronRight size={17}/></a>}
         {current?.status==='owner'?<><p>You are signed in as the business owner. Use your dashboard to manage bookings, or sign out to switch accounts.</p><a className="primary" href={window.location.pathname} style={{textDecoration:'none'}}>Owner dashboard</a></>:
         current?.status==='error'?<><p role="alert">We couldn't load your account right now. Please try again.</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Try again</button></>:
-        data&&!data.customers.length?<div className="proposal-review"><strong>Your account is not linked yet</strong><p>Ask Dusty to connect your account to your customer record. You can still request a service without waiting.</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Check again</button></div>:
-        data?<>{current.refreshing&&<p role="status">Refreshing your account…</p>}<div style={{display:current.refreshing?'none':'block'}}>{selected?
+        data&&!data.customers.length&&view!=='maintenance'?<div className="proposal-review"><strong>Your account is not linked yet</strong><p>Ask Dusty to connect your account to your customer record. You can still request a service without waiting.</p><button type="button" className="secondary" onClick={()=>setRefresh(v=>v+1)}>Check again</button></div>:
+        data?<>{current.refreshing&&<p role="status">Refreshing your account…</p>}<div style={{display:current.refreshing?'none':'block'}}>{view==='home'?<CustomerHome customers={data.customers}/>:view==='maintenance'?<CustomerMaintenance bookings={data.bookings}/>:selected?
           <CustomerPortalBookingDetails key={selected.id} booking={selected} onBack={()=>setSelectedBooking(null)} refreshKey={refresh}/>:
           <><div className="section-head"><h2>Current bookings</h2><button type="button" className="text-button" onClick={()=>setRefresh(v=>v+1)}>Refresh</button></div>
           {activeBookings.length?activeBookings.map(b=><CustomerPortalBooking key={b.id} booking={b} onOpen={()=>openBooking(b)}/>):<p>No current bookings.</p>}
@@ -2486,14 +2599,16 @@ function CustomerAccount(){
 }
 
 function CustomerBooking() {
+  const requestedService=new URLSearchParams(window.location.search).get('service')||'';
   const [services, setServices] = useState(defaultServiceCatalog);
-  useEffect(() => { let active = true; supabase.from('business_services').select('category,name,detail,typical').eq('active', true).order('sort_order').then(({data}) => { if (active && data?.length) setServices(data); }); return () => { active = false; }; }, []);
-  const [form, setForm] = useState({ customer: '', phone: '', email: '', contactPreferences: [], service: 'Grill assembly', date: '', time: '', street: '', city: '', state: '', zip: '', duration: '1', notes: '' });
+  const [catalogReady,setCatalogReady]=useState(false);
+  useEffect(() => { let active = true; supabase.from('business_services').select('category,name,detail,typical').eq('active', true).order('sort_order').then(({data}) => { if (active && data?.length) setServices(data); }).catch(()=>{}).finally(()=>{if(active)setCatalogReady(true);}); return () => { active = false; }; }, []);
+  const [form, setForm] = useState({ customer: '', phone: '', email: '', contactPreferences: [], service: requestedService||'Grill assembly', date: '', time: '', street: '', city: '', state: '', zip: '', duration: '1', notes: '' });
   useEffect(() => {
-    if (services.length && !services.some(service => service.name === form.service)) {
+    if (catalogReady&&services.length && !services.some(service => service.name === form.service)) {
       setForm(current => ({ ...current, service: services[0].name }));
     }
-  }, [services, form.service]);
+  }, [services, form.service,catalogReady]);
   const selectedService = services.find(service => service.name === form.service);
   const [photos, setPhotos] = useState([]);
   const [submitted, setSubmitted] = useState(false);
@@ -2507,6 +2622,7 @@ function CustomerBooking() {
     e.preventDefault();
     setSubmitError('');
     const bookingForm = e.currentTarget;
+    if(!selectedService){setSubmitError('Please choose an available service.');return;}
     if (!bookingForm.checkValidity()) {
       setValidationAttempted(true);
       const firstInvalid = bookingForm.querySelector(':invalid');
@@ -2563,7 +2679,7 @@ function CustomerBooking() {
     setSubmitted(true);
   };
   return <div className="customer-page">
-    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><a className="secondary" href="?account" style={{textDecoration:"none",minHeight:42,whiteSpace:"nowrap"}}>My account</a></header>
+    <header className="customer-header"><div className="brand"><div className="brand-mark"><Hammer size={22}/></div><div><strong>Dusty's</strong><span>HANDY SERVICES</span></div></div><CustomerHeaderAccount/></header>
     <main className="customer-content">
       <div className="customer-hero"><div className="eyebrow">LOCAL HELP YOU CAN COUNT ON</div><h1>Let's get that project done.</h1><p>Tell us what you need, and we'll help get it on the schedule.</p></div>
       {submitted ? <div className="customer-success"><div className="success-icon"><Check size={25}/></div><h2>Thanks, {form.customer}!</h2><p>Your request has been sent to Dusty's Handy Services. It is not confirmed yet; Dusty will review it and contact you to confirm availability and details.</p><button className="primary" onClick={() => setSubmitted(false)}>Back to booking form</button></div> :
