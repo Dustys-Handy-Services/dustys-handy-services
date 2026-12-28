@@ -263,9 +263,10 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
     const loadBookings = async () => {
       const version = ++loadVersion;
       lastLoadStarted = Date.now();
-      const [{ data, error }, { data: proposals }] = await Promise.all([
+      const [{ data, error }, { data: proposals }, {data: visits,error: visitError}] = await Promise.all([
         supabase.from('bookings').select('*').order('created_at', { ascending: false }),
-        supabase.from('booking_proposals').select('*').order('created_at', { ascending: false })
+        supabase.from('booking_proposals').select('*').order('created_at', { ascending: false }),
+        supabase.from('booking_visits').select('*').order('visit_number')
       ]);
       if (!active || version !== loadVersion) return;
       if (error) {
@@ -277,6 +278,8 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
         });
         const mapped = await Promise.all((data || []).map(async row => {
           const job = mapDatabaseBooking(row);
+          job.visits = (visits||[]).filter(v=>v.booking_id===row.id);
+          job.visitsUnavailable = Boolean(visitError);
           const proposal = latestProposals.get(row.id);
           if (proposal && !(proposal.status === 'awaiting_customer' && proposal.expires_at && new Date(proposal.expires_at).getTime() <= Date.now())) {
             job.proposalStatus = proposal.status;
@@ -794,7 +797,7 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
   const activeAppointmentRequests = appointmentRequests.filter(request=>!archivedIds.has(request.booking_id));
   const activeBookingMessages = bookingMessages.filter(message=>!archivedIds.has(message.booking_id));
   const pending = activeJobs.filter(j => j.status === 'Needs approval').length;
-  const today = activeJobs.filter(j => j.date === 'Today').length;
+  const today = scheduleEntries(activeJobs).filter(j => j.date === 'Today' && !['Declined','Completed'].includes(j.status)).length;
 
   const businessPages = [
     { name: 'Business Overview', label: 'Overview', icon: CircleDollarSign },
@@ -842,7 +845,8 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
     const job=jobs.find(j=>j.id===id);
     if(status==='Approved' && job && !job.businessCustomerId){setApprovalJob(job);return false;}
     const changes = { status };
-    if (status === 'Completed' && completedMiles !== undefined) {
+    if(status==='Completed' && job?.visits?.some(v=>!v.completed)){setNotice('Complete every visit before completing the work card.');return false;}
+    if (status === 'Completed' && completedMiles !== undefined && !job?.visits?.length) {
       if (!validMileage(completedMiles)) { setNotice('Enter valid total business miles.'); return false; }
       changes.business_miles = roundMileage(completedMiles);
     }
@@ -883,10 +887,17 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
     return true;
   }
 
+  async function manageVisit(job, id, action, fields={}) {
+    const {data,error}=await supabase.rpc('manage_booking_visit',{p_booking_id:job.id,p_visit_id:id,p_action:action,p_label:fields.label??null,p_date:fields.date||null,p_time:fields.time||null,p_minutes:fields.minutes===''||fields.minutes==null?null:Number(fields.minutes),p_miles:fields.miles===''||fields.miles==null?null:Number(fields.miles),p_completed:Boolean(fields.completed)});
+    if(error) throw new Error(error.message||'Could not save visit.');
+    if(!Array.isArray(data?.visits)) throw new Error('Could not confirm visit. Refresh and check before retrying.');
+    setJobs(current=>current.map(j=>j.id===job.id?{...j,visits:data.visits,businessMiles:Number(data.business_miles)}:j));
+  }
   async function updateMileage(id, miles, mode = 'actual') {
     const job = jobs.find(item => item.id === id);
     if (!job) return false;
     const estimate = mode === 'estimate';
+    if(!estimate && job.visits?.length){setNotice('Record mileage on individual visits in the work card.');return false;}
     const clearing = estimate && miles === null;
     if (!clearing && (!validMileage(miles) || (estimate && Number(miles) > 500000))) {
       setNotice('Enter a valid mileage amount.'); return false;
@@ -1046,10 +1057,10 @@ function App({ onSignOut, workCardResult, onWorkCardRemoved }) {
         {notice && <div className="notice">{notice}</div>}
         {page === 'Dashboard' && <Dashboard appointmentRequests={activeAppointmentRequests} jobs={activeJobs} pending={pending} today={today} loading={loadingBookings} messages={activeBookingMessages} inventoryItems={inventoryItems} onPage={setPage} onFilter={value => { setBookingFilter(value); setSelectedBookingId(null); setPage('Bookings'); }} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} onNew={() => setShowForm(true)} onStatus={changeStatus} onAdjust={applyAdjustment} onPropose={setProposalJob}/>}
         {page === 'Business Overview' && <BusinessOverview jobs={jobs} payments={payments} tips={tips} expenses={expenses} materials={bookingMaterials} inventoryItems={inventoryItems} loading={loadingBookings || loadingPayments || loadingTips || loadingExpenses || loadingMaterials || loadingInventory}/>}
-        {page === 'Bookings' && <Bookings jobs={jobs} loading={loadingBookings} recordsLoading={loadingMaterials||loadingPayments||loadingTips||loadingExpenses} initialHistory={Boolean(workCardResult?.archived)} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onRemoveWorkCard={removeWorkCard} onRestoreWorkCard={restoreWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial} onFilterAccounting={refreshFilterAccounting}/>}
+        {page === 'Bookings' && <Bookings onVisit={manageVisit} jobs={jobs} loading={loadingBookings} recordsLoading={loadingMaterials||loadingPayments||loadingTips||loadingExpenses} initialHistory={Boolean(workCardResult?.archived)} initialFilter={bookingFilter} selectedBookingId={selectedBookingId} onSelectBooking={setSelectedBookingId} onRemoveWorkCard={removeWorkCard} onRestoreWorkCard={restoreWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onNew={() => setShowForm(true)} onAdjust={applyAdjustment} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial} onFilterAccounting={refreshFilterAccounting}/>}
         {page === 'Messages' && <MessagesPage appointmentRequests={activeAppointmentRequests} requestError={requestError} onReviewRequest={reviewAppointmentRequest} onReplyRequest={replyToAppointmentRequest} onRefresh={()=>setCommunicationRefresh(v=>v+1)} onPropose={setProposalJob} messages={activeBookingMessages} jobs={activeJobs} loading={loadingMessages} onReply={replyToBookingMessage} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
-        {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} recordsLoading={loadingMaterials||loadingPayments||loadingTips||loadingExpenses} onRemoveWorkCard={removeWorkCard} onRestoreWorkCard={restoreWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial} onFilterAccounting={refreshFilterAccounting}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard} onNewBooking={(c,onCreated)=>{filterBookingDone.current=onCreated||null;setBookingCustomer(c);setShowForm(true);}} inventoryItems={inventoryItems} materials={bookingMaterials} onFilterAccounting={refreshFilterAccounting}/>)}
-        {page === 'Calendar' && <CalendarPage jobs={activeJobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
+        {page === 'Customers' && (customerWorkCard && jobs.some(j=>j.id===customerWorkCard) ? <BookingDetails onVisit={manageVisit} job={jobs.find(j=>j.id===customerWorkCard)} backLabel="Back to customer" onBack={()=>setCustomerWorkCard(null)} recordsLoading={loadingMaterials||loadingPayments||loadingTips||loadingExpenses} onRemoveWorkCard={removeWorkCard} onRestoreWorkCard={restoreWorkCard} onStatus={changeStatus} onPayment={updatePayment} onMileage={updateMileage} onSaveExpense={saveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={saveTip} onComplete={completeBooking} onPropose={setProposalJob} inventoryItems={inventoryItems} materials={bookingMaterials} onAddMaterial={addBookingMaterial} onChangeMaterial={changeBookingMaterial} onFilterAccounting={refreshFilterAccounting}/> : <CustomersPage jobs={jobs} loading={loadingBookings} selected={selectedCustomer} setSelected={setSelectedCustomer} onView={setCustomerWorkCard} onNewBooking={(c,onCreated)=>{filterBookingDone.current=onCreated||null;setBookingCustomer(c);setShowForm(true);}} inventoryItems={inventoryItems} materials={bookingMaterials} onFilterAccounting={refreshFilterAccounting}/>)}
+        {page === 'Calendar' && <CalendarPage jobs={scheduleEntries(activeJobs)} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Payments' && <PaymentsPage jobs={jobs} payments={payments} loading={loadingBookings} loadingPayments={loadingPayments} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Mileage' && <MileagePage jobs={jobs} loading={loadingBookings} onView={id => { setSelectedBookingId(id); setPage('Bookings'); }} />}
         {page === 'Expenses' && <ExpensesPage expenses={expenses} jobs={jobs} loading={loadingExpenses} onSave={saveExpense} onDelete={deleteExpense}/ >}
@@ -1267,7 +1278,7 @@ function PageHeading({eyebrow, title, desc, action}) {
 
 function Dashboard({ appointmentRequests=[], jobs, pending, today, loading, messages=[], inventoryItems=[], onPage, onFilter, onView, onNew, onStatus, onAdjust, onPropose }) {
   const todayKey = (() => { const now = new Date(); return [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-'); })();
-  const activeJobs = jobs.filter(job => !['Declined','Completed'].includes(job.status) && job.rawDate);
+  const activeJobs = scheduleEntries(jobs).filter(job => !['Declined','Completed'].includes(job.status) && job.rawDate);
   const scheduledToday = activeJobs.filter(job => job.rawDate === todayKey).sort((a,b) => String(a.rawTime||'').localeCompare(String(b.rawTime||'')));
   const upcoming = activeJobs.filter(job => job.rawDate > todayKey).sort((a,b) => (String(a.rawDate)+String(a.rawTime||'')).localeCompare(String(b.rawDate)+String(b.rawTime||''))).slice(0,4);
   const awaitingCustomer = jobs.filter(job => job.proposalStatus === 'awaiting_customer').length;
@@ -1282,9 +1293,9 @@ function Dashboard({ appointmentRequests=[], jobs, pending, today, loading, mess
       <button className="text-button" onClick={() => onPage('Messages')}>New messages ({newMessages}) <ArrowUpRight size={15}/></button><button className="text-button" onClick={()=>onPage('Messages')}>Appointment requests ({appointmentRequests.filter(r=>r.status==='new').length}) <ArrowUpRight size={15}/></button>
     </div>
     <div className="stats-grid">
-      <Stat icon={CalendarCheck} label="Today's jobs" value={today} note="On your schedule" onClick={() => onFilter('Today')}/>
+      <Stat icon={CalendarCheck} label="Today's visits" value={today} note="On your schedule" onClick={() => onPage('Calendar')}/>
       <Stat icon={ClipboardList} label="Needs your approval" value={pending} note="Customer requests" alert={pending > 0} onClick={() => onFilter('Needs approval')}/>
-      <Stat icon={Users} label="Total bookings" value={jobs.length} note="All appointments" onClick={() => onFilter('All')}/>
+      <Stat icon={Users} label="Total bookings" value={jobs.length} note="All work cards" onClick={() => onFilter('All')}/>
       <Stat icon={Package} label="Low-stock items" value={lowStock.length} note="Inventory reminders" alert={lowStock.length > 0} onClick={() => onPage('Inventory')}/>
     </div>
     <div className="dashboard-section">
@@ -1315,6 +1326,7 @@ function JobRow({job, onStatus, onAdjust, onPropose, onView}) {
     onAdjust(job.id, amount === 'custom' ? customAmount : amount, reason);
     setEditing(false);
   };
+  if(job.parentBookingId) return <div className="job-row-wrap"><div className="job-row"><div className="date-tile"><CalendarDays size={17}/><span>{job.date}</span></div><div className="job-main"><strong>{job.service}</strong><span>{job.customer} · {job.time}</span><small>{job.address}</small></div><div className="status approved">{job.status}</div><div className="job-actions"><button className="adjust-link" onClick={()=>onView(job.parentBookingId)}>Work card</button></div></div></div>;
   return <div className="job-row-wrap"><div className="job-row"><div className="date-tile"><CalendarDays size={17}/><span>{job.date}</span></div><div className="job-main"><strong>{job.service}</strong><span>{job.customer} · {job.time}{job.duration ? ` · ${job.duration} hr` : ''}</span><small><MapPin size={12}/>{job.address}</small>{job.notes && <small className="job-notes">Job details: {renderNotesWithLinks(job.notes)}</small>}{job.photoUrls?.length > 0 && <div className="job-photo-links">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View photo {index+1}</a>)}</div>}</div><div className="job-price">{job.price ? `$ ${job.price}` : 'Estimate'}{adjusted > 0 && <small className="adjusted-label">Final price</small>}</div><div className={job.status === 'Completed' ? 'status completed' : job.status === 'Declined' ? 'status declined' : pending || awaitingCustomer ? 'status pending' : 'status approved'}>{job.status}</div><div className="job-actions"><button className="adjust-link" onClick={() => onView(job.id)}>Details</button>{pending && <><button className="approve" onClick={() => onStatus(job.id, 'Approved')} title="Approve"><Check size={16}/></button><button className="decline" onClick={() => onStatus(job.id, 'Declined')} title="Decline"><X size={16}/></button></>}{(pending || awaitingCustomer) && <button className="adjust-link" onClick={() => onPropose(job)} title="Adjust booking and send proposal to customer">Adjust &amp; Send proposal</button>}</div></div>{job.proposalStatus && <div className="proposal-status">Revised proposal: {job.proposalStatus === 'awaiting_customer' ? 'Waiting for customer response' : job.proposalStatus === 'accepted' ? 'Accepted by customer' : job.proposalStatus === 'declined' ? 'Declined by customer' : job.proposalStatus}</div>}{job.status === 'Approved' && originalPrice > 0 && <div className="adjustment-area">{adjusted > 0 && <div className="adjustment-summary">Original: ${originalPrice} · Adjustment: -${adjusted} · Final: ${job.price}{job.adjustmentReason ? ` · ${job.adjustmentReason}` : ''}</div>}<button className="adjust-link" onClick={() => setEditing(!editing)}>{adjusted > 0 ? 'Edit price adjustment' : 'Adjust final price / refund'}</button>{editing && <form className="adjust-form" onSubmit={submitAdjustment}><label>Adjustment amount<select value={amount} onChange={e=>setAmount(e.target.value)}><option value="25">30 minutes — $25</option><option value="50">1 hour — $50</option><option value="75">1.5 hours — $75</option><option value="custom">Custom amount</option></select></label>{amount === 'custom' && <label>Custom amount ($)<input type="number" min="0" max={originalPrice} step="0.01" value={customAmount} onChange={e=>setCustomAmount(e.target.value)} required/></label>}<label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} required/></label><div className="adjust-preview">Original ${originalPrice} − adjustment ${Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))} = final ${originalPrice-Math.min(originalPrice, Math.max(0, Number(amount === 'custom' ? customAmount : amount)||0))}</div><div className="adjust-actions"><button type="button" className="secondary" onClick={()=>setEditing(false)}>Cancel</button><button type="submit" className="primary">Save adjustment</button></div><small>Records a price adjustment only. A real card refund requires payment processing to be connected.</small></form>}</div>}</div>;
 }
 
@@ -1334,6 +1346,51 @@ function calendarStatus(job) {
   return { label: 'Approved', className: 'approved' };
 }
 
+function scheduleEntries(jobs){
+  return jobs.flatMap(job=>{
+    if(!job.visits?.length) return [job];
+    return job.visits.filter(v=>v.visit_number===1||v.scheduled_date).map(v=>{
+      const primary=v.visit_number===1;
+      const date=primary?job.rawDate:v.scheduled_date, time=primary?job.rawTime:String(v.scheduled_time||'').slice(0,5);
+      return {...job,id:v.id,parentBookingId:job.id,service:job.service+' · '+v.label,rawDate:date,rawTime:time,date:formatBookingDate(date),time:formatBookingTime(time),status:job.status==='Declined'?'Declined':v.completed?'Completed':job.status};
+    });
+  });
+}
+function VisitPanel({job,onVisit}){
+  const visits=job.visits||[];
+  const [draft,setDraft]=useState(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const lock=useRef(false);
+  const used=visits.reduce((sum,v)=>sum+Number(v.actual_minutes||0),0);
+  const budget=Number(job.duration||0)*60;
+  const openNew=()=>{setError('');setDraft({id:crypto.randomUUID(),label:visits.length?'Return visit '+(Math.max(...visits.map(v=>v.visit_number))+1):/filter/i.test(job.service||'')?'Replace filters & finish cleaning':'Return visit',date:'',time:'',minutes:'',miles:'',completed:false});};
+  const edit=v=>{setError('');setDraft({id:v.id,primary:v.visit_number===1,label:v.label,date:v.scheduled_date||'',time:String(v.scheduled_time||'').slice(0,5),minutes:v.actual_minutes??'',miles:v.actual_miles??'',completed:v.completed});};
+  const change=(key,value)=>setDraft(d=>({...d,[key]:value}));
+  const save=async(e)=>{e.preventDefault();if(lock.current)return;lock.current=true;setBusy(true);setError('');try{await onVisit(job,draft.id,'save',draft);setDraft(null);}catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}};
+  const remove=async(v)=>{if(lock.current||!window.confirm('Delete this visit? Its recorded mileage and time will be removed from the work card. Charges and materials will not change.'))return;lock.current=true;setBusy(true);setError('');try{await onVisit(job,v.id,'delete');setDraft(null);}catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}};
+  if(job.visitsUnavailable)return <section className="panel details-panel" style={{margin:'12px 0'}}><h3>Visits</h3><p>Could not load visits. Refresh before editing or completing this job.</p></section>;
+  if(!visits.length&&job.status==='Completed')return null;
+  return <section className="panel details-panel" style={{margin:'12px 0'}}>
+    <h3>Job visits</h3>
+    {!visits.length?<small className="payment-help">Need to return another day? Add a visit to this work card. No new minimum charge or invoice.</small>:<>
+      {budget>0&&<p><b>Labor time</b><span>{used} of {budget} min · {used<=budget?(budget-used)+' min remaining':(used-budget)+' min over estimate'}</span></p>}
+      <p><b>Total recorded mileage</b><span>{Number(job.businessMiles||0).toFixed(2)} mi</span></p>
+      {visits.map(v=><div key={v.id} style={{borderTop:'1px solid #ddd',padding:'10px 0'}}><p><b>{v.label}</b><span>{v.completed?'Completed':v.visit_number===1||v.scheduled_date?'Scheduled':'Not scheduled'}</span></p><small>{v.visit_number===1?job.date+' · '+job.time:v.scheduled_date?formatBookingDate(v.scheduled_date)+' · '+formatBookingTime(v.scheduled_time):'Schedule after approval / purchase'} · {v.actual_minutes==null?'Time not recorded':v.actual_minutes+' min'} · {v.actual_miles==null?'Miles not recorded':v.actual_miles+' mi'}</small><div className="details-contact-actions"><button className="secondary" disabled={busy} onClick={()=>edit(v)}>{v.completed?'Edit visit':'Record / edit visit'}</button>{v.visit_number!==1&&job.status!=='Completed'&&<button className="secondary" disabled={busy} onClick={()=>remove(v)}>Delete visit</button>}</div></div>)}
+    </>}
+    {job.status==='Approved'&&!draft&&<button className="secondary" style={{marginTop:10}} disabled={busy} onClick={openNew}><Plus size={16}/> Add {visits.length?'another visit':'return visit'}</button>}
+    {draft&&<form onSubmit={save} style={{marginTop:12}}><h3>{draft.primary?'Initial visit':'Visit details'}</h3>
+      <label className="payment-input-label">Visit name<input required maxLength="100" value={draft.label} onChange={e=>change('label',e.target.value)}/></label>
+      {draft.primary?<small className="payment-help">Initial appointment: {job.date} · {job.time}. Its schedule uses the original appointment.</small>:<><label className="payment-input-label">Date (optional until scheduled)<input type="date" value={draft.date} required={Boolean(draft.time)||draft.completed} onChange={e=>change('date',e.target.value)}/></label><label className="payment-input-label">Time<input type="time" value={draft.time} required={Boolean(draft.date)||draft.completed} onChange={e=>change('time',e.target.value)}/></label></>}
+      <label className="payment-input-label">Actual labor minutes<input type="number" inputMode="numeric" min="0" max="10080" step="1" required={draft.completed} value={draft.minutes} onChange={e=>change('minutes',e.target.value)}/></label>
+      <label className="payment-input-label">Actual business miles<input type="number" inputMode="decimal" min="0" max="1000000" step="0.01" required={draft.completed} value={draft.miles} onChange={e=>change('miles',e.target.value)}/></label>
+      <label style={{display:'flex',gap:8,alignItems:'center'}}><input type="checkbox" checked={draft.completed} disabled={job.status==='Completed'} onChange={e=>change('completed',e.target.checked)}/> Visit completed</label>
+      <div className="details-contact-actions"><button className="primary" disabled={busy} type="submit">{busy?'Saving…':'Save visit'}</button><button type="button" className="secondary" disabled={busy} onClick={()=>{setDraft(null);setError('');}}>Cancel</button></div>
+    </form>}
+    {error&&<p role="alert">{error}</p>}
+    {visits.length>0&&<small className="payment-help">Visits share this work card's estimated labor, materials, payments and invoice. Time above is informational; it does not change the price.</small>}
+  </section>;
+}
 function CalendarPage({ jobs, loading, onView }) {
   const today = new Date();
   const [selectedDate, setSelectedDate] = useState(calendarDateKey(today));
@@ -1380,7 +1437,7 @@ function CalendarPage({ jobs, loading, onView }) {
     : `Week of ${weekStart.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
 
   return <div className="calendar-page">
-    <PageHeading eyebrow="YOUR WORK SCHEDULE" title="Calendar" desc="Every booking, with a clear marker for its current stage."/>
+    <PageHeading eyebrow="YOUR WORK SCHEDULE" title="Calendar" desc="Every scheduled visit, with a clear marker for its current stage."/>
     <div className="calendar-toolbar">
       <div className="calendar-period"><button className="calendar-arrow" onClick={() => changePeriod(-1)} aria-label="Previous period">‹</button><h2>{heading}</h2><button className="calendar-arrow" onClick={() => changePeriod(1)} aria-label="Next period">›</button></div>
       <div className="calendar-view-controls"><button className="secondary" onClick={goToday}>Today</button><div className="calendar-toggle"><button className={viewMode === 'month' ? 'active' : ''} onClick={() => setViewMode('month')}>Month</button><button className={viewMode === 'week' ? 'active' : ''} onClick={() => setViewMode('week')}>Week</button></div></div>
@@ -1400,17 +1457,17 @@ function CalendarPage({ jobs, loading, onView }) {
         const inMonth = date.getMonth() === visibleMonth.getMonth();
         return <button type="button" key={key} className={`calendar-day ${key === selectedDate ? 'selected' : ''} ${key === calendarDateKey(today) ? 'today' : ''} ${viewMode === 'month' && !inMonth ? 'outside-month' : ''}`} onClick={() => setSelectedDate(key)}>
           <span className="calendar-day-number">{date.getDate()}</span>
-          {dayJobs.length > 0 && <span className="calendar-day-count">{dayJobs.length} {dayJobs.length === 1 ? 'job' : 'jobs'}</span>}
+          {dayJobs.length > 0 && <span className="calendar-day-count">{dayJobs.length} {dayJobs.length === 1 ? 'visit' : 'visits'}</span>}
           <span className="calendar-day-dots">{Array.from(new Set(dayJobs.map(job => calendarStatus(job).className))).slice(0, 5).map(status => <i key={status} className={`calendar-dot ${status}`}/>)}</span>
           {viewMode === 'week' && dayJobs.slice(0, 2).map(job => <span key={job.id} className={`calendar-week-job ${calendarStatus(job).className}`}>{job.time} · {job.customer}</span>)}
         </button>;
       })}
     </div>
     <section className="calendar-day-detail">
-      <div className="calendar-day-heading"><div><div className="eyebrow">DAILY SCHEDULE</div><h2>{selected.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</h2></div><span>{selectedJobs.length} {selectedJobs.length === 1 ? 'booking' : 'bookings'}</span></div>
+      <div className="calendar-day-heading"><div><div className="eyebrow">DAILY SCHEDULE</div><h2>{selected.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</h2></div><span>{selectedJobs.length} {selectedJobs.length === 1 ? 'visit' : 'visits'}</span></div>
       {loading ? <div className="empty">Loading your schedule…</div> : selectedJobs.length ? <div className="calendar-appointments">{selectedJobs.slice().sort((a,b) => String(a.rawTime || '').localeCompare(String(b.rawTime || ''))).map(job => {
         const stage = calendarStatus(job);
-        return <button type="button" key={job.id} className="calendar-appointment" onClick={() => onView(job.id)}>
+        return <button type="button" key={job.id} className="calendar-appointment" onClick={() => onView(job.parentBookingId||job.id)}>
           <i className={`calendar-dot ${stage.className}`}/>
           <span className="calendar-appointment-main"><strong>{job.time} · {job.customer}</strong><small>{job.service}{job.address ? ` · ${job.address}` : ''}</small></span>
           <span className={`calendar-stage ${stage.className}`}>{stage.label}</span>
@@ -1421,7 +1478,7 @@ function CalendarPage({ jobs, loading, onView }) {
   </div>;
 }
 
-function Bookings({jobs, loading, recordsLoading, initialHistory=false, initialFilter, selectedBookingId, onSelectBooking, onRemoveWorkCard, onRestoreWorkCard, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], payments = [], onSaveTip, onComplete, onNew, onAdjust, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial, onFilterAccounting}) {
+function Bookings({onVisit,jobs, loading, recordsLoading, initialHistory=false, initialFilter, selectedBookingId, onSelectBooking, onRemoveWorkCard, onRestoreWorkCard, onStatus, onPayment, onMileage, onSaveExpense, expenses, tips = [], payments = [], onSaveTip, onComplete, onNew, onAdjust, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial, onFilterAccounting}) {
   const [filter, setFilter] = useState(initialFilter || 'All');
   const [showDeletedHistory, setShowDeletedHistory] = useState(initialHistory);
   const activeJobs=jobs.filter(job=>!job.archivedAt);
@@ -1440,7 +1497,7 @@ function Bookings({jobs, loading, recordsLoading, initialHistory=false, initialF
   const activeFilter = filters.find(f => f.label === filter) || filters[0];
   const filtered = activeJobs.filter(activeFilter.test);
   const selectedJob = jobs.find(job => job.id === selectedBookingId);
-  if (selectedJob) return <BookingDetails key={selectedJob.id} job={selectedJob} onBack={() => onSelectBooking(null)} recordsLoading={recordsLoading} onRemoveWorkCard={onRemoveWorkCard} onRestoreWorkCard={onRestoreWorkCard} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose} inventoryItems={inventoryItems} materials={materials} onAddMaterial={onAddMaterial} onChangeMaterial={onChangeMaterial} onFilterAccounting={onFilterAccounting}/>;
+  if (selectedJob) return <BookingDetails onVisit={onVisit} key={selectedJob.id} job={selectedJob} onBack={() => onSelectBooking(null)} recordsLoading={recordsLoading} onRemoveWorkCard={onRemoveWorkCard} onRestoreWorkCard={onRestoreWorkCard} onStatus={onStatus} onPayment={onPayment} onMileage={onMileage} onSaveExpense={onSaveExpense} expenses={expenses} tips={tips} payments={payments} onSaveTip={onSaveTip} onComplete={onComplete} onPropose={onPropose} inventoryItems={inventoryItems} materials={materials} onAddMaterial={onAddMaterial} onChangeMaterial={onChangeMaterial} onFilterAccounting={onFilterAccounting}/>;
   if (showDeletedHistory) return <DeletedWorkCardHistory jobs={jobs} jobsLoading={loading} onBack={()=>setShowDeletedHistory(false)} onView={onSelectBooking}/>;
   return <><PageHeading eyebrow="SCHEDULE & CUSTOMER REQUESTS" title="Bookings" desc="Review requests and keep track of upcoming jobs." action={<button className="primary" onClick={onNew}><Plus size={17}/> New booking</button>}/><div style={{display:'flex',justifyContent:'flex-end',marginBottom:12}}><button type="button" className="secondary" onClick={()=>setShowDeletedHistory(true)}><ClipboardList size={16}/> Archived &amp; deleted work cards</button></div><div className="filters">{filters.map(f => <button key={f.label} className={filter === f.label ? 'filter active' : 'filter'} onClick={() => setFilter(f.label)}>{f.label} ({f.count})</button>)}</div><div className="job-list">{loading ? <div className="empty">Loading bookings…</div> : filtered.length ? filtered.map(job => <JobRow key={job.id} job={job} onStatus={onStatus} onAdjust={onAdjust} onPropose={onPropose} onView={onSelectBooking}/>) : <Empty/>}</div></>;
 }
@@ -1868,7 +1925,9 @@ function BookingDetails(props) {
   return props.job.archivedAt ? <ArchivedWorkCardDetails {...props}/> : <ActiveBookingDetails {...props}/>;
 }
 
-function ActiveBookingDetails({job, onBack, backLabel='Back to bookings', onRemoveWorkCard, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial, onFilterAccounting}) {
+function ActiveBookingDetails({onVisit,job, onBack, backLabel='Back to bookings', onRemoveWorkCard, onStatus, onPayment, onMileage, onSaveExpense, expenses = [], tips = [], payments = [], onSaveTip, onComplete, onPropose, inventoryItems = [], materials = [], onAddMaterial, onChangeMaterial, onFilterAccounting}) {
+  const multiVisit=Boolean(job.visits?.length);
+  const openVisits=job.visits?.some(v=>!v.completed);
   const [showInvoice, setShowInvoice] = useState(false);
   const [showRemoval, setShowRemoval] = useState(false);
   const [invoiceBusy,setInvoiceBusy]=useState(false);
@@ -1906,14 +1965,14 @@ function ActiveBookingDetails({job, onBack, backLabel='Back to bookings', onRemo
   const [completionMiles, setCompletionMiles] = useState('');
   const [savingCompletion, setSavingCompletion] = useState(false);
   const savedRoundTrip = estimatedRoundTrip(job.estimatedOneWayMiles);
-  const editingEstimate = job.mileageEstimateAvailable && job.status !== 'Completed';
+  const editingEstimate = job.mileageEstimateAvailable && job.status !== 'Completed' && !multiVisit;
   const previewRoundTrip = validMileage(oneWayInput) && Number(oneWayInput) <= 500000 ? estimatedRoundTrip(oneWayInput) : null;
   useEffect(() => {
     setMileageInput(job.businessMiles ? String(job.businessMiles) : '');
     setOneWayInput(job.estimatedOneWayMiles == null ? '' : String(job.estimatedOneWayMiles));
   }, [job.id, job.businessMiles, job.estimatedOneWayMiles]);
   const openCompletion = () => {
-    setCompletionMiles(job.businessMiles > 0 ? String(job.businessMiles) : savedRoundTrip != null ? String(savedRoundTrip) : '');
+    setCompletionMiles(multiVisit ? String(job.businessMiles||0) : job.businessMiles > 0 ? String(job.businessMiles) : savedRoundTrip != null ? String(savedRoundTrip) : '');
     setShowCompletionMessage(true);
   };
   const finishCompletion = async () => {
@@ -2018,6 +2077,7 @@ function ActiveBookingDetails({job, onBack, backLabel='Back to bookings', onRemo
     <button className="text-button back-to-bookings" onClick={onBack}>‹ {backLabel}</button>
     <PageHeading eyebrow="BOOKING DETAILS" title={job.customer || 'Customer booking'} desc={job.service}/>
     <div className="details-status-row"><span className={job.status === 'Completed' ? 'status completed' : job.status === 'Declined' ? 'status declined' : pending || awaiting ? 'status pending' : 'status approved'}>{job.status}</span>{job.proposalStatus && <span className="proposal-status">Revised proposal: {job.proposalStatus === 'awaiting_customer' ? 'Waiting for customer response' : job.proposalStatus === 'accepted' ? 'Accepted by customer' : 'Declined by customer'}</span>}</div>
+    {(job.status==='Approved'||job.status==='Completed')&&<VisitPanel key={'visits-'+job.id} job={job} onVisit={onVisit}/>}
     {job.status==='Approved'&&<AppointmentSharing key={job.id} job={job}/>}
     <HomeMaintenancePanel key={'home-job-'+job.id+'-'+(job.businessCustomerId||'unlinked')} customerId={job.businessCustomerId} address={job.address} bookingId={job.id} inventoryItems={inventoryItems} materials={materials} onFilterAccounting={onFilterAccounting} initiallyOpen={/filter/i.test(job.service||'')}/>
     <button className="primary" onClick={()=>setShowInvoice(v=>!v)}>{showInvoice?'Hide invoice':'View invoice'}</button>
@@ -2054,7 +2114,7 @@ function ActiveBookingDetails({job, onBack, backLabel='Back to bookings', onRemo
           </div>
           <small className="payment-help">Check the driving distance in Maps. Choose Home or another starting point if needed, then enter the mileage below.</small>
         </> : <small className="payment-help">Add a job address to look up driving directions.</small>}
-        {editingEstimate ? <>
+        {multiVisit ? <small className="payment-help">Mileage is calculated from the individual visits above.</small> : editingEstimate ? <>
           <label className="payment-input-label">Estimated one-way miles<input type="number" inputMode="decimal" min="0" max="500000" step="0.01" value={oneWayInput} onChange={event=>setOneWayInput(event.target.value)} placeholder="Example: 12.4"/></label>
           <p><b>Estimated round trip</b><strong>{previewRoundTrip == null ? '—' : previewRoundTrip.toLocaleString('en-US',{maximumFractionDigits:2})+' mi'}</strong></p>
           <p><b>Saved estimate</b><span>{savedRoundTrip == null ? 'Not saved' : savedRoundTrip.toLocaleString('en-US',{maximumFractionDigits:2})+' mi round trip'}</span></p>
@@ -2123,7 +2183,7 @@ function ActiveBookingDetails({job, onBack, backLabel='Back to bookings', onRemo
       </section>
       <section className="panel details-panel details-wide"><h3>Job details</h3><p className="details-notes">{job.notes ? renderNotesWithLinks(job.notes) : 'No additional job details provided.'}</p>{job.photoUrls?.length > 0 && <div className="details-photos">{job.photoUrls.map((url,index)=><a key={index} href={url} target="_blank" rel="noreferrer">View attached photo {index+1}</a>)}</div>}</section>
     </div>
-    <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised proposal</button>}{job.status === 'Approved' && <button className="secondary" onClick={()=>onPropose(job)}>Reschedule appointment</button>}{job.status === 'Approved' && !showCompletionMessage && <button className="primary" onClick={openCompletion}><Check size={16}/> Mark job completed</button>}</div>{showCompletionMessage && <div className="completion-message-panel"><h3>Thank the customer</h3><p>Confirm the business mileage and personalize the text before opening Messages.</p><label className="payment-input-label">Total business miles actually driven<input type="number" inputMode="decimal" min="0" max="1000000" step="0.01" value={completionMiles} onChange={event=>setCompletionMiles(event.target.value)} placeholder="Optional if no estimate"/></label><small className="payment-help">{job.businessMiles > 0 ? 'Previously recorded mileage is prefilled. Correct it if needed.' : savedRoundTrip != null ? 'Your saved round-trip estimate is prefilled. Adjust it to match your actual travel, or enter 0 if no miles were driven.' : 'Enter actual mileage if applicable, or leave blank if none is recorded.'}</small><textarea rows="5" value={completionMessage} onChange={event => setCompletionMessage(event.target.value)}/><div className="details-action-buttons"><button className="secondary" disabled={savingCompletion} onClick={() => setShowCompletionMessage(false)}>Cancel</button><button className="primary" disabled={savingCompletion || (completionMiles === '' ? savedRoundTrip != null || job.businessMiles > 0 : !validMileage(completionMiles))} onClick={finishCompletion}><Check size={16}/>{savingCompletion ? 'Saving…' : 'Mark completed & open text'}</button></div><small>Messages will open with this text ready. You’ll review it and tap Send.</small></div>}</div>
+    <div className="details-actions"><h3>Booking actions</h3><div className="details-action-buttons">{pending && <><button className="primary" onClick={() => onStatus(job.id,'Approved')}><Check size={16}/> Approve booking</button><button className="secondary" onClick={() => onStatus(job.id,'Declined')}><X size={16}/> Decline booking</button></>}{(pending || awaiting) && <button className="secondary" onClick={() => onPropose(job)}>Adjust &amp; Send revised proposal</button>}{job.status === 'Approved' && <button className="secondary" onClick={()=>onPropose(job)}>{multiVisit?'Reschedule initial appointment':'Reschedule appointment'}</button>}{job.status === 'Approved' && !showCompletionMessage && <button className="primary" disabled={openVisits||job.visitsUnavailable} onClick={openCompletion}><Check size={16}/> Mark job completed</button>}</div>{openVisits&&<small className="payment-help">Complete each visit before closing the work card.</small>}{showCompletionMessage && <div className="completion-message-panel"><h3>Thank the customer</h3><p>Confirm the business mileage and personalize the text before opening Messages.</p><label className="payment-input-label">Total business miles actually driven<input type="number" inputMode="decimal" min="0" max="1000000" step="0.01" value={completionMiles} readOnly={multiVisit} onChange={event=>setCompletionMiles(event.target.value)} placeholder="Optional if no estimate"/></label><small className="payment-help">{multiVisit ? 'Total from recorded visits. Edit individual visits to correct mileage.' : job.businessMiles > 0 ? 'Previously recorded mileage is prefilled. Correct it if needed.' : savedRoundTrip != null ? 'Your saved round-trip estimate is prefilled. Adjust it to match your actual travel, or enter 0 if no miles were driven.' : 'Enter actual mileage if applicable, or leave blank if none is recorded.'}</small><textarea rows="5" value={completionMessage} onChange={event => setCompletionMessage(event.target.value)}/><div className="details-action-buttons"><button className="secondary" disabled={savingCompletion} onClick={() => setShowCompletionMessage(false)}>Cancel</button><button className="primary" disabled={savingCompletion || (completionMiles === '' ? savedRoundTrip != null || job.businessMiles > 0 : !validMileage(completionMiles))} onClick={finishCompletion}><Check size={16}/>{savingCompletion ? 'Saving…' : 'Mark completed & open text'}</button></div><small>Messages will open with this text ready. You’ll review it and tap Send.</small></div>}</div>
     {onRemoveWorkCard && <div style={{display:'flex',justifyContent:'flex-end',marginTop:16,paddingTop:12,borderTop:'1px solid #e8ece8'}}><button type="button" className="secondary" style={{color:'#9f3535',background:'#f9eeee'}} onClick={()=>setShowRemoval(true)}><Trash2 size={16}/> Delete work card</button></div>}
     {showRemoval && <RemoveWorkCardModal job={job} onClose={()=>setShowRemoval(false)} onConfirm={(reason,details)=>onRemoveWorkCard(job,reason,details)}/>}
   </div>;
