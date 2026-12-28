@@ -1,0 +1,2 @@
+grant delete on public.customer_home_filter_history to authenticated;
+create policy "Only owners undo integrated service history" on public.customer_home_filter_history as restrictive for delete to authenticated using (owner_id=auth.uid() and public.is_owner() and service_source is not null);

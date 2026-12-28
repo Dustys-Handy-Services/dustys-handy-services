@@ -1,0 +1,34 @@
+begin;
+select set_config('request.jwt.claim.sub',(select user_id::text from public.business_owner where id=1),true);
+set local role authenticated;
+do $test$
+declare u uuid:=auth.uid(); c uuid:=gen_random_uuid(); h uuid:=gen_random_uuid(); e uuid:=gen_random_uuid(); f uuid:=gen_random_uuid(); i uuid:=gen_random_uuid(); b uuid:=gen_random_uuid(); r uuid:=gen_random_uuid(); s uuid; model uuid; d date:=current_date-1;
+begin
+ select id,equipment_id into s,model from public.equipment_filter_specs where owner_id=u limit 1;
+ if s is null then raise exception 'Test requires catalog spec'; end if;
+ insert into public.business_customers(id,owner_id,name,address) values(c,u,'ROLLBACK TEST','Test address');
+ insert into public.business_customer_homes(id,owner_id,business_customer_id,name,address) values(h,u,c,'Test','Test address');
+ insert into public.customer_home_equipment(id,owner_id,home_id,equipment_id) values(e,u,h,model);
+ insert into public.customer_home_filters(id,owner_id,home_equipment_id,filter_spec_id,quantity) values(f,u,e,s,2);
+ insert into public.inventory_items(id,owner_id,name,purchase_cost,selling_price,quantity_on_hand) values(i,u,'ROLLBACK TEST FILTER',4,10,5);
+ update public.equipment_filter_specs set inventory_item_id=i where id=s;
+ insert into public.bookings(id,owner_id,customer,phone,service,booking_date,booking_time,address,duration,estimated_price,business_customer_id) values(b,u,'ROLLBACK TEST','5550000000','Filter',d,'12:00','Test address','1',75,c);
+ perform public.save_filter_service(r,f,b,'replaced',null,d,1,null,'inventory',0,0,true,false,false);
+ perform public.save_filter_service(r,f,b,'replaced',null,d,1,null,'inventory',0,0,true,false,false);
+ if (select quantity_on_hand from public.inventory_items where id=i)<>4 or (select final_price from public.bookings where id=b)<>85 or (select count(*) from public.booking_materials where filter_history_id=r)<>1 then raise exception 'Inventory/idempotency failed'; end if;
+ perform public.save_filter_service(r,f,b,'replaced',null,d,2,null,'inventory',0,0,true,true,false);
+ if (select quantity_on_hand from public.inventory_items where id=i)<>3 or (select final_price from public.bookings where id=b)<>95 or (select quantity from public.customer_home_filter_history where id=r)<>2 then raise exception 'Edit failed'; end if;
+ perform public.save_filter_service(r,f,b,'replaced',null,d,2,null,'purchase',6,9,true,true,false);
+ if (select quantity_on_hand from public.inventory_items where id=i)<>5 or (select final_price from public.bookings where id=b)<>93 or (select unit_cost from public.booking_materials where filter_history_id=r)<>6 then raise exception 'Purchase failed'; end if;
+ perform public.save_filter_service(r,f,b,'replaced',null,d,2,null,'customer',0,0,true,true,false);
+ if (select final_price from public.bookings where id=b)<>75 or (select customer_charge from public.booking_materials where filter_history_id=r)<>0 then raise exception 'Customer supply failed'; end if;
+ perform public.save_filter_service(r,f,b,'inspected',null,d,null,null,'history',0,0,false,true,false);
+ if exists(select 1 from public.booking_materials where filter_history_id=r) then raise exception 'Inspection failed'; end if;
+ perform public.save_filter_service(r,f,b,'replaced',null,d,1,null,'inventory',0,0,true,true,false);
+ perform public.save_filter_service(r,f,b,'replaced',null,d,1,null,'inventory',0,0,true,true,true);
+ if (select quantity_on_hand from public.inventory_items where id=i)<>5 or (select final_price from public.bookings where id=b)<>75 or exists(select 1 from public.customer_home_filter_history where id=r) then raise exception 'Undo failed'; end if;
+ perform public.save_filter_service(r,f,null,'replaced',null,d,1,null,'history',0,0,false,false,false);
+ if exists(select 1 from public.booking_materials where filter_history_id=r) or (select quantity_on_hand from public.inventory_items where id=i)<>5 then raise exception 'Standalone failed'; end if;
+end $test$;
+rollback;
+select 'PASS: inventory, idempotency, edit, purchase, customer supply, inspection, undo, standalone; rolled back' as result;
