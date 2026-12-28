@@ -30,8 +30,11 @@ begin
  update public.inventory_items set quantity_on_hand=0 where id=i;
  perform public.save_filter_service(r,f,b,'replaced',null,d,1,null,'purchase',25,30,true,false,false);
  perform public.save_filter_service(r,f,b,'replaced',null,d,1,null,'purchase',25,30,true,false,false);
- if (select quantity_on_hand from public.inventory_items where id=i)<>0 or (select final_price from public.bookings where id=b)<>105 or (select count(*) from public.booking_materials where filter_history_id=r and inventory_item_id is null and notes='Purchased for job' and quantity=1 and unit_cost=25 and customer_charge=30)<>1 then raise exception 'Zero-stock immediate purchase failed'; end if;
+ if (select quantity_on_hand from public.inventory_items where id=i)<>0 or (select final_price from public.bookings where id=b)<>105 or (select count(*) from public.booking_materials where filter_history_id=r and inventory_item_id is null and direct_purchase_item_id=i and notes='Purchased for job' and quantity=1 and unit_cost=25 and customer_charge=30)<>1 then raise exception 'Zero-stock immediate purchase failed'; end if;
+ update public.equipment_filter_specs set inventory_item_id=null where id=s;
  perform public.save_filter_service(r,f,b,'replaced',null,d,1,null,'purchase',24,32,true,true,false);
+ if (select direct_purchase_item_id from public.booking_materials where filter_history_id=r) is distinct from i then raise exception 'Edit lost historical catalog link'; end if;
+ update public.equipment_filter_specs set inventory_item_id=i where id=s;
  if (select quantity_on_hand from public.inventory_items where id=i)<>0 or (select final_price from public.bookings where id=b)<>107 or (select unit_cost from public.booking_materials where filter_history_id=r)<>24 then raise exception 'Direct purchase edit failed'; end if;
  perform public.delete_filter_service(r);
  if (select quantity_on_hand from public.inventory_items where id=i)<>0 or (select final_price from public.bookings where id=b)<>75 or exists(select 1 from public.booking_materials where filter_history_id=r) then raise exception 'Direct purchase undo failed'; end if;
@@ -55,11 +58,11 @@ begin
  update public.bookings set final_price=75 where id=b;
  update public.equipment_filter_specs set inventory_item_id=null where id=s;
  perform public.save_filter_service(r,f,b,'replaced',null,d,1,null,'purchase',25,30,false,false,false);
- if (select final_price from public.bookings where id=b)<>75 or (select count(*) from public.booking_materials where filter_history_id=r and inventory_item_id is null and quantity=1 and unit_cost=25 and customer_charge=0)<>1 then raise exception 'Unlinked included purchase failed'; end if;
+ if (select final_price from public.bookings where id=b)<>75 or (select count(*) from public.booking_materials where filter_history_id=r and inventory_item_id is null and direct_purchase_item_id is null and quantity=1 and unit_cost=25 and customer_charge=0)<>1 then raise exception 'Unlinked included purchase failed'; end if;
  perform public.delete_filter_service(r);
  update public.inventory_items set quantity_on_hand=5 where id=i;
  perform public.save_filter_service(r,f,null,'replaced',null,d,1,null,'history',0,0,false,false,false);
  if exists(select 1 from public.booking_materials where filter_history_id=r) or (select quantity_on_hand from public.inventory_items where id=i)<>5 then raise exception 'Standalone failed'; end if;
 end $test$;
 rollback;
-select 'PASS: inventory, duplicate retry, edit, purchase, zero-stock direct purchase, direct purchase edit/delete, paid balance guard, repeated delete, legacy isolation, unlinked included purchase, customer supply, inspection, standalone; rolled back' as result;
+select 'PASS: inventory, duplicate retry, edit, purchase, zero-stock direct purchase and catalog link, stable link on edit, direct purchase edit/delete, paid balance guard, repeated delete, legacy isolation, unlinked included purchase, customer supply, inspection, standalone; rolled back' as result;
